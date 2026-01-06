@@ -1,12 +1,23 @@
 // ============================================================================
 // VESC Dashboard - ESP32-S3-Touch-LCD-4.3
 // Main Application
+// 
+// Core Architecture:
+//   Core 0: Web server task (offloaded network work)
+//   Core 1: LVGL display task + App task (BLE, WiFi init, state machine)
+//           Note: BLE requires Core 1 (same as Arduino loop) to work properly
 // ============================================================================
 
 #include <Arduino.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "esp_display_panel.hpp"
+#include "esp_log.h"
 #include "lvgl.h"
 #include "lvgl_v8_port.h"
+
+static const char* TAG = "App";
 
 // Application modules
 #include "config.h"
@@ -23,6 +34,56 @@
 
 using namespace esp_panel::board;
 using namespace esp_panel::drivers;
+
+// ============================================================================
+// Task Configuration
+// ============================================================================
+
+#define APP_TASK_STACK_SIZE     (4 * 1024)  // Stack size for app task (reduced from 8KB)
+#define APP_TASK_PRIORITY       (3)         // Priority (lower than LVGL)
+#define APP_TASK_CORE           (1)         // Run on Core 1 (same as Arduino loop - BLE needs this!)
+#define APP_TASK_UPDATE_MS      (10)        // App task update interval
+
+// ============================================================================
+// Thread-safe UI Update Queue
+// ============================================================================
+
+// UI update types
+enum UIUpdateType {
+    UI_UPDATE_NONE,
+    UI_UPDATE_TELEMETRY,
+    UI_UPDATE_WIFI_STATUS,
+    UI_UPDATE_BLE_STATUS,
+    UI_UPDATE_SCREEN_CHANGE,
+    UI_UPDATE_SCANNING,
+    UI_UPDATE_DEVICES,
+    UI_UPDATE_BOOT_STATUS,
+    UI_UPDATE_CONNECTING,
+    UI_UPDATE_RECONNECTING,
+    UI_UPDATE_FAULT
+};
+
+// UI update data structure
+struct UIUpdate {
+    UIUpdateType type;
+    VescTelemetry telemetry;
+    char stringData[64];
+    char stringData2[64];
+    int intData;
+    int intData2;
+    bool boolData;
+};
+
+static QueueHandle_t uiUpdateQueue = nullptr;
+#define UI_UPDATE_QUEUE_SIZE 8  // Allow multiple pending updates
+
+// Queue a UI update (called from app task, processed by LVGL timer)
+static void queueUIUpdate(const UIUpdate& update) {
+    if (uiUpdateQueue == nullptr) return;
+    
+    // Non-blocking send - if queue is full, drop the update
+    xQueueSend(uiUpdateQueue, &update, 0);
+}
 
 // ============================================================================
 // Application State Machine
@@ -43,18 +104,94 @@ enum AppState {
 // Global Variables
 // ============================================================================
 
-static AppState appState = STATE_BOOTING;
+static volatile AppState appState = STATE_BOOTING;
 static BLEVescManager bleVesc;
 static WiFiManager wifiMgr;
 static Board* board = nullptr;
+static TaskHandle_t appTaskHandle = nullptr;
 
-// Timing
+// Timing (used by app task)
 static unsigned long lastTelemetryRequest = 0;
-static unsigned long lastUIUpdate = 0;
-static unsigned long bootStartTime = 0;
+static unsigned long lastWifiStatusUpdate = 0;
+
+// Store last devices for UI callback access
+static std::vector<BLEDeviceInfo> lastDiscoveredDevices;
+static SemaphoreHandle_t devicesMutex = nullptr;
+
+// Pending connection info (set by UI callback, processed by app task)
+static BLEDeviceInfo pendingConnectionDevice;
+static volatile bool hasPendingConnection = false;
+static SemaphoreHandle_t connectionMutex = nullptr;
 
 // ============================================================================
-// BLE Callbacks
+// LVGL Timer Callback - Runs on Core 1 within LVGL context
+// ============================================================================
+
+static void lvgl_ui_update_timer_cb(lv_timer_t* timer) {
+    if (uiUpdateQueue == nullptr) {
+        return;
+    }
+    
+    UIUpdate localUpdate;
+    
+    // Process ALL pending updates in the queue (non-blocking)
+    while (xQueueReceive(uiUpdateQueue, &localUpdate, 0) == pdTRUE) {
+        // Process update (already in LVGL context, no lock needed)
+        switch (localUpdate.type) {
+        case UI_UPDATE_TELEMETRY:
+            ui_dashboard_update(&localUpdate.telemetry);
+            break;
+            
+        case UI_UPDATE_WIFI_STATUS:
+            ui_dashboard_set_wifi_status(localUpdate.stringData, localUpdate.boolData);
+            break;
+            
+        case UI_UPDATE_BLE_STATUS:
+            ui_dashboard_set_ble_status(localUpdate.stringData, localUpdate.boolData);
+            break;
+            
+        case UI_UPDATE_SCREEN_CHANGE:
+            ui_screens_show((ui_screen_type_t)localUpdate.intData);
+            break;
+            
+        case UI_UPDATE_SCANNING:
+            ui_device_select_set_scanning(localUpdate.boolData);
+            break;
+            
+        case UI_UPDATE_DEVICES:
+            ui_device_select_set_scanning(false);
+            if (devicesMutex != nullptr) {
+                if (xSemaphoreTake(devicesMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                    ui_device_select_update_devices(lastDiscoveredDevices);
+                    xSemaphoreGive(devicesMutex);
+                }
+            }
+            break;
+            
+        case UI_UPDATE_BOOT_STATUS:
+            ui_boot_set_status(localUpdate.stringData);
+            ui_boot_set_progress(localUpdate.intData);
+            break;
+            
+        case UI_UPDATE_CONNECTING:
+            ui_connecting_set_device(localUpdate.stringData, localUpdate.stringData2);
+            if (localUpdate.boolData) {
+                ui_connecting_set_status(localUpdate.stringData);
+            }
+            break;
+            
+        case UI_UPDATE_RECONNECTING:
+            ui_reconnecting_set_attempt(localUpdate.intData, localUpdate.intData2);
+            break;
+            
+        default:
+            break;
+        }
+    }
+}
+
+// ============================================================================
+// BLE Callbacks (called from app task on Core 1)
 // ============================================================================
 
 class AppBLECallbacks : public BLEVescCallbacks {
@@ -62,12 +199,18 @@ public:
     void onScanComplete(const std::vector<BLEDeviceInfo>& devices) override {
         Serial.printf("[App] Scan complete, found %d devices\n", devices.size());
         
-        // Update UI
-        if (lvgl_port_lock(100)) {
-            ui_device_select_set_scanning(false);
-            ui_device_select_update_devices(devices);
-            lvgl_port_unlock();
+        // Store devices for UI access
+        if (devicesMutex != nullptr) {
+            if (xSemaphoreTake(devicesMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                lastDiscoveredDevices = devices;
+                xSemaphoreGive(devicesMutex);
+            }
         }
+        
+        // Queue UI update
+        UIUpdate update = {};
+        update.type = UI_UPDATE_DEVICES;
+        queueUIUpdate(update);
         
         if (appState == STATE_BLE_SCANNING) {
             appState = STATE_DEVICE_SELECT;
@@ -80,12 +223,18 @@ public:
         // Save this VESC for auto-reconnect
         storage.saveLastVesc(device.name, device.address, device.isRandom);
         
-        // Update UI and transition to dashboard
-        if (lvgl_port_lock(100)) {
-            ui_screens_show(UI_SCREEN_DASHBOARD);
-            ui_dashboard_set_ble_status(device.name.c_str(), true);
-            lvgl_port_unlock();
-        }
+        // Queue screen change
+        UIUpdate update = {};
+        update.type = UI_UPDATE_SCREEN_CHANGE;
+        update.intData = UI_SCREEN_DASHBOARD;
+        queueUIUpdate(update);
+        
+        // Queue BLE status update
+        UIUpdate statusUpdate = {};
+        statusUpdate.type = UI_UPDATE_BLE_STATUS;
+        strncpy(statusUpdate.stringData, device.name.c_str(), sizeof(statusUpdate.stringData) - 1);
+        statusUpdate.boolData = true;
+        queueUIUpdate(statusUpdate);
         
         appState = STATE_DASHBOARD;
         
@@ -101,24 +250,31 @@ public:
             appState = STATE_RECONNECTING;
             bleVesc.enableAutoReconnect(true);
             
-            if (lvgl_port_lock(100)) {
-                ui_screens_show(UI_SCREEN_RECONNECTING);
-                ui_reconnecting_set_attempt(1, VESC_MAX_RECONNECT_ATTEMPTS);
-                lvgl_port_unlock();
-            }
+            // Queue screen change
+            UIUpdate update = {};
+            update.type = UI_UPDATE_SCREEN_CHANGE;
+            update.intData = UI_SCREEN_RECONNECTING;
+            queueUIUpdate(update);
+            
+            // Queue reconnecting status
+            UIUpdate reconnUpdate = {};
+            reconnUpdate.type = UI_UPDATE_RECONNECTING;
+            reconnUpdate.intData = 1;
+            reconnUpdate.intData2 = VESC_MAX_RECONNECT_ATTEMPTS;
+            queueUIUpdate(reconnUpdate);
         }
     }
     
     void onTelemetryReceived(const VescTelemetry& telemetry) override {
-        // Update dashboard UI
         if (appState == STATE_DASHBOARD) {
-            if (lvgl_port_lock(10)) {
-                ui_dashboard_update(&telemetry);
-                lvgl_port_unlock();
-            }
+            // Queue telemetry UI update
+            UIUpdate update = {};
+            update.type = UI_UPDATE_TELEMETRY;
+            memcpy(&update.telemetry, &telemetry, sizeof(VescTelemetry));
+            queueUIUpdate(update);
             
-            // Broadcast to web clients
-            webServer.broadcastTelemetry(telemetry);
+            // Queue telemetry for web broadcast
+            webServer.queueTelemetryBroadcast(telemetry);
         }
     }
 };
@@ -126,36 +282,58 @@ public:
 static AppBLECallbacks bleCallbacks;
 
 // ============================================================================
-// UI Callbacks
+// UI Callbacks (called from LVGL touch handler on Core 1)
+// These need to be thread-safe as they affect app state on Core 0
 // ============================================================================
 
 static void onDeviceSelected(int index) {
-    Serial.printf("[App] Device selected: %d\n", index);
+    ESP_LOGI(TAG, "Device selected: %d (on Core %d)", index, xPortGetCoreID());
     
-    const std::vector<BLEDeviceInfo>& devices = bleVesc.getDiscoveredDevices();
-    if (index >= 0 && index < (int)devices.size()) {
-        const BLEDeviceInfo& device = devices[index];
-        
-        // Show connecting screen
-        if (lvgl_port_lock(100)) {
-            ui_connecting_set_device(device.name.c_str(), device.address.c_str());
-            ui_screens_show(UI_SCREEN_CONNECTING);
-            lvgl_port_unlock();
-        }
-        
-        appState = STATE_CONNECTING;
-        
-        // Attempt connection (blocking)
-        bool success = bleVesc.connect(index);
-        
-        if (!success) {
-            // Connection failed, go back to device select
-            if (lvgl_port_lock(100)) {
-                ui_screens_show(UI_SCREEN_DEVICE_SELECT);
-                lvgl_port_unlock();
+    // Get device from stored list
+    BLEDeviceInfo device;
+    bool foundDevice = false;
+    
+    if (devicesMutex != nullptr) {
+        if (xSemaphoreTake(devicesMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+            if (index >= 0 && index < (int)lastDiscoveredDevices.size()) {
+                device = lastDiscoveredDevices[index];
+                foundDevice = true;
+                ESP_LOGI(TAG, "Found device: %s (%s)", device.name.c_str(), device.address.c_str());
             }
-            appState = STATE_DEVICE_SELECT;
+            xSemaphoreGive(devicesMutex);
         }
+    }
+    
+    if (foundDevice) {
+        // Show connecting screen (we're in LVGL context)
+        ui_connecting_set_device(device.name.c_str(), device.address.c_str());
+        ui_screens_show(UI_SCREEN_CONNECTING);
+        
+        // Queue the connection for app task to process on Core 0
+        bool queued = false;
+        if (connectionMutex != nullptr) {
+            if (xSemaphoreTake(connectionMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                pendingConnectionDevice = device;
+                hasPendingConnection = true;
+                queued = true;
+                ESP_LOGI(TAG, "Connection queued for: %s", device.name.c_str());
+                xSemaphoreGive(connectionMutex);
+            } else {
+                ESP_LOGE(TAG, "Failed to acquire connection mutex!");
+            }
+        } else {
+            ESP_LOGE(TAG, "Connection mutex is null!");
+        }
+        
+        if (queued) {
+            appState = STATE_CONNECTING;
+            ESP_LOGI(TAG, "State changed to STATE_CONNECTING");
+        } else {
+            ESP_LOGE(TAG, "Failed to queue connection, staying on device select");
+            ui_screens_show(UI_SCREEN_DEVICE_SELECT);
+        }
+    } else {
+        ESP_LOGE(TAG, "Device not found in list");
     }
 }
 
@@ -165,13 +343,10 @@ static void onScanButtonPressed() {
     if (appState == STATE_DEVICE_SELECT || appState == STATE_BLE_SCANNING) {
         appState = STATE_BLE_SCANNING;
         
-        if (lvgl_port_lock(100)) {
-            ui_device_select_set_scanning(true);
-            lvgl_port_unlock();
-        }
+        // Update UI (we're in LVGL context)
+        ui_device_select_set_scanning(true);
         
-        // Start scan (blocking)
-        bleVesc.startScan();
+        // Scan will be triggered by app task seeing STATE_BLE_SCANNING
     }
 }
 
@@ -179,13 +354,10 @@ static void onConnectingCancel() {
     Serial.println("[App] Connecting cancelled");
     
     bleVesc.disconnect();
-    
-    if (lvgl_port_lock(100)) {
-        ui_screens_show(UI_SCREEN_DEVICE_SELECT);
-        lvgl_port_unlock();
-    }
-    
     appState = STATE_DEVICE_SELECT;
+    
+    // Update UI (we're in LVGL context)
+    ui_screens_show(UI_SCREEN_DEVICE_SELECT);
 }
 
 static void onReconnectingCancel() {
@@ -194,22 +366,16 @@ static void onReconnectingCancel() {
     bleVesc.enableAutoReconnect(false);
     bleVesc.disconnect();
     
-    // Start a new scan
     appState = STATE_BLE_SCANNING;
     
-    if (lvgl_port_lock(100)) {
-        ui_device_select_clear_devices();
-        ui_device_select_set_scanning(true);
-        ui_screens_show(UI_SCREEN_DEVICE_SELECT);
-        lvgl_port_unlock();
-    }
-    
-    bleVesc.startScan();
+    // Update UI (we're in LVGL context)
+    ui_device_select_clear_devices();
+    ui_device_select_set_scanning(true);
+    ui_screens_show(UI_SCREEN_DEVICE_SELECT);
 }
 
 static void onDashboardMenu() {
     Serial.println("[App] Menu button pressed");
-    // Could implement a menu screen here
 }
 
 static void onDashboardDisconnect() {
@@ -218,13 +384,10 @@ static void onDashboardDisconnect() {
     bleVesc.enableAutoReconnect(false);
     bleVesc.disconnect();
     
-    // Go back to device select
     appState = STATE_DEVICE_SELECT;
     
-    if (lvgl_port_lock(100)) {
-        ui_screens_show(UI_SCREEN_DEVICE_SELECT);
-        lvgl_port_unlock();
-    }
+    // Update UI (we're in LVGL context)
+    ui_screens_show(UI_SCREEN_DEVICE_SELECT);
 }
 
 static void onDashboardSettings() {
@@ -232,33 +395,24 @@ static void onDashboardSettings() {
     
     appState = STATE_SETTINGS;
     
-    if (lvgl_port_lock(100)) {
-        ui_settings_update_wifi(
-            wifiMgr.getSSID().c_str(),
-            wifiMgr.getIPAddress().c_str(),
-            wifiMgr.isAccessPoint()
-        );
-        ui_screens_show(UI_SCREEN_SETTINGS);
-        lvgl_port_unlock();
-    }
+    // Update UI (we're in LVGL context)
+    ui_settings_update_wifi(
+        wifiMgr.getSSID().c_str(),
+        wifiMgr.getIPAddress().c_str(),
+        wifiMgr.isAccessPoint()
+    );
+    ui_screens_show(UI_SCREEN_SETTINGS);
 }
 
 static void onSettingsBack() {
     Serial.println("[App] Settings back button pressed");
     
-    // Return to previous screen
     if (bleVesc.isConnected()) {
         appState = STATE_DASHBOARD;
-        if (lvgl_port_lock(100)) {
-            ui_screens_show(UI_SCREEN_DASHBOARD);
-            lvgl_port_unlock();
-        }
+        ui_screens_show(UI_SCREEN_DASHBOARD);
     } else {
         appState = STATE_DEVICE_SELECT;
-        if (lvgl_port_lock(100)) {
-            ui_screens_show(UI_SCREEN_DEVICE_SELECT);
-            lvgl_port_unlock();
-        }
+        ui_screens_show(UI_SCREEN_DEVICE_SELECT);
     }
 }
 
@@ -268,7 +422,183 @@ static void onSettingsClearVesc() {
 }
 
 // ============================================================================
-// Setup
+// Application Task - Runs on Core 0
+// ============================================================================
+
+static bool needsInitialScan = false;
+static bool needsConnectToSaved = false;
+static StoredVescInfo savedVescToConnect;
+
+static void appTask(void* param) {
+    Serial.printf("[App] Application task started on Core %d\n", xPortGetCoreID());
+    
+    // Handle initial connection/scan after boot
+    if (needsConnectToSaved) {
+        Serial.printf("[App] Connecting to saved VESC: %s\n", savedVescToConnect.name.c_str());
+        
+        bool connected = bleVesc.connect(savedVescToConnect.address, savedVescToConnect.isRandom);
+        
+        if (!connected) {
+            Serial.println("[App] Failed to connect to saved VESC, starting scan");
+            appState = STATE_BLE_SCANNING;
+            
+            UIUpdate update = {};
+            update.type = UI_UPDATE_SCANNING;
+            update.boolData = true;
+            queueUIUpdate(update);
+            
+            UIUpdate screenUpdate = {};
+            screenUpdate.type = UI_UPDATE_SCREEN_CHANGE;
+            screenUpdate.intData = UI_SCREEN_DEVICE_SELECT;
+            queueUIUpdate(screenUpdate);
+            
+            bleVesc.startScan();
+        }
+        needsConnectToSaved = false;
+    } else if (needsInitialScan) {
+        Serial.println("[App] Starting initial scan");
+        bleVesc.startScan();
+        needsInitialScan = false;
+    }
+    
+    // Track if a scan has been started for the current STATE_BLE_SCANNING period
+    static bool scanInProgress = false;
+    static AppState lastState = STATE_BOOTING;
+    
+    // Main app loop
+    while (true) {
+        unsigned long now = millis();
+        
+        // Update managers
+        wifiMgr.update();
+        bleVesc.update();
+        
+        // Reset scan tracking when leaving STATE_BLE_SCANNING
+        if (lastState == STATE_BLE_SCANNING && appState != STATE_BLE_SCANNING) {
+            scanInProgress = false;
+        }
+        lastState = appState;
+        
+        // State machine processing
+        switch (appState) {
+            case STATE_BLE_SCANNING: {
+                // Start scan if not already in progress
+                if (!scanInProgress) {
+                    Serial.println("[App] Starting BLE scan from state machine");
+                    scanInProgress = true;
+                    bleVesc.startScan();
+                }
+                break;
+            }
+            
+            case STATE_CONNECTING: {
+                ESP_LOGI(TAG, "STATE_CONNECTING - checking for pending connection...");
+                
+                // Check for pending connection from UI (with mutex protection)
+                if (connectionMutex != nullptr) {
+                    BLEDeviceInfo deviceToConnect;
+                    bool gotDevice = false;
+                    
+                    if (xSemaphoreTake(connectionMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                        if (hasPendingConnection) {
+                            deviceToConnect = pendingConnectionDevice;
+                            hasPendingConnection = false;
+                            gotDevice = true;
+                            ESP_LOGI(TAG, "Got pending connection from queue");
+                        }
+                        xSemaphoreGive(connectionMutex);
+                    } else {
+                        ESP_LOGW(TAG, "Failed to acquire connection mutex");
+                    }
+                    
+                    if (gotDevice) {
+                        ESP_LOGI(TAG, "Starting connection to: %s (%s)", 
+                                 deviceToConnect.name.c_str(), 
+                                 deviceToConnect.address.c_str());
+                        
+                        bool success = bleVesc.connect(deviceToConnect.address, deviceToConnect.isRandom);
+                        
+                        ESP_LOGI(TAG, "Connection result: %s", success ? "SUCCESS" : "FAILED");
+                        
+                        if (!success) {
+                            ESP_LOGW(TAG, "Connection failed, returning to device select");
+                            appState = STATE_DEVICE_SELECT;
+                            
+                            UIUpdate update = {};
+                            update.type = UI_UPDATE_SCREEN_CHANGE;
+                            update.intData = UI_SCREEN_DEVICE_SELECT;
+                            queueUIUpdate(update);
+                        }
+                        // If successful, the onConnected callback will handle state transition
+                    } else {
+                        ESP_LOGW(TAG, "No pending connection in queue yet");
+                    }
+                } else {
+                    ESP_LOGE(TAG, "connectionMutex is null!");
+                }
+                break;
+            }
+            
+            case STATE_DASHBOARD: {
+                // Request telemetry periodically
+                if (now - lastTelemetryRequest >= VESC_DATA_REFRESH_MS) {
+                    lastTelemetryRequest = now;
+                    
+                    if (bleVesc.isConnected()) {
+                        bleVesc.sendGetValues();
+                        
+                        // Also request PPM/ADC data occasionally
+                        static int requestCounter = 0;
+                        requestCounter++;
+                        if (requestCounter % 5 == 0) {
+                            bleVesc.sendGetDecodedPpm();
+                        }
+                        if (requestCounter % 5 == 2) {
+                            bleVesc.sendGetDecodedAdc();
+                        }
+                    }
+                }
+                
+                // Update WiFi status periodically
+                if (now - lastWifiStatusUpdate >= 3000) {
+                    lastWifiStatusUpdate = now;
+                    
+                    UIUpdate update = {};
+                    update.type = UI_UPDATE_WIFI_STATUS;
+                    strncpy(update.stringData, wifiMgr.getIPAddress().c_str(), 
+                            sizeof(update.stringData) - 1);
+                    update.boolData = wifiMgr.isAccessPoint();
+                    queueUIUpdate(update);
+                }
+                break;
+            }
+            
+            case STATE_RECONNECTING: {
+                BLEState bleState = bleVesc.getState();
+                
+                if (bleState == BLE_STATE_IDLE) {
+                    Serial.println("[App] Reconnection failed, returning to device select");
+                    
+                    appState = STATE_DEVICE_SELECT;
+                    
+                    UIUpdate update = {};
+                    update.type = UI_UPDATE_SCREEN_CHANGE;
+                    update.intData = UI_SCREEN_DEVICE_SELECT;
+                    queueUIUpdate(update);
+                }
+                break;
+            }
+            
+            default:
+                break;
+        }
+        
+        vTaskDelay(pdMS_TO_TICKS(APP_TASK_UPDATE_MS));
+    }
+}
+
+// ============================================================================
+// Setup - Runs on Core 1 (Arduino default)
 // ============================================================================
 
 void setup() {
@@ -277,8 +607,18 @@ void setup() {
     Serial.println("\n\n========================================");
     Serial.println("VESC Dashboard - ESP32-S3-Touch-LCD-4.3");
     Serial.println("========================================\n");
+    Serial.printf("[Boot] Setup running on Core %d\n", xPortGetCoreID());
     
-    bootStartTime = millis();
+    // ========================================================================
+    // Initialize Queues and Mutexes
+    // ========================================================================
+    uiUpdateQueue = xQueueCreate(UI_UPDATE_QUEUE_SIZE, sizeof(UIUpdate));
+    devicesMutex = xSemaphoreCreateMutex();
+    connectionMutex = xSemaphoreCreateMutex();
+    
+    if (uiUpdateQueue == nullptr || devicesMutex == nullptr || connectionMutex == nullptr) {
+        Serial.println("[Boot] ERROR: Failed to create mutexes");
+    }
     
     // ========================================================================
     // Initialize Display
@@ -290,14 +630,9 @@ void setup() {
     
     #if LVGL_PORT_AVOID_TEARING_MODE
     auto lcd = board->getLCD();
-    // When avoid tearing function is enabled, the frame buffer number should be set in the board driver
     lcd->configFrameBufferNumber(LVGL_PORT_DISP_BUFFER_NUM);
     #if ESP_PANEL_DRIVERS_BUS_ENABLE_RGB && CONFIG_IDF_TARGET_ESP32S3
     auto lcd_bus = lcd->getBus();
-    /**
-     * As the anti-tearing feature typically consumes more PSRAM bandwidth, for the ESP32-S3, we need to utilize the
-     * "bounce buffer" functionality to enhance the RGB data bandwidth.
-     */
     if (lcd_bus->getBasicAttributes().type == ESP_PANEL_BUS_TYPE_RGB) {
         static_cast<BusRGB *>(lcd_bus)->configRGB_BounceBufferSize(lcd->getFrameWidth() * 10);
     }
@@ -306,24 +641,23 @@ void setup() {
     
     if (!board->begin()) {
         Serial.println("[Boot] ERROR: Board initialization failed!");
-        while (1) {
-            delay(1000);
-        }
+        while (1) { delay(1000); }
     }
     
-    // Initialize LVGL
+    // Initialize LVGL (creates LVGL task on Core 1)
     Serial.println("[Boot] Initializing LVGL...");
     if (!lvgl_port_init(board->getLCD(), board->getTouch())) {
         Serial.println("[Boot] ERROR: LVGL initialization failed!");
-        while (1) {
-            delay(1000);
-        }
+        while (1) { delay(1000); }
     }
     
-    // Initialize UI screens
+    // Initialize UI screens and create UI update timer
     Serial.println("[Boot] Creating UI screens...");
     if (lvgl_port_lock(-1)) {
         ui_screens_init();
+        
+        // Create LVGL timer for processing UI updates (runs in LVGL task context)
+        lv_timer_create(lvgl_ui_update_timer_cb, 20, nullptr);  // 50 Hz UI update rate
         
         // Show boot screen
         ui_screens_show(UI_SCREEN_BOOT);
@@ -358,7 +692,6 @@ void setup() {
     
     wifiMgr.begin();
     
-    // Try to connect to known networks
     if (!wifiMgr.connectToKnownNetworks()) {
         Serial.println("[Boot] No known network found, starting AP mode");
         wifiMgr.startAccessPoint();
@@ -387,7 +720,7 @@ void setup() {
     vescConfig.setBleManager(&bleVesc);
     
     // ========================================================================
-    // Initialize Web Server
+    // Initialize Web Server (runs on Core 0)
     // ========================================================================
     Serial.println("[Boot] Starting web server...");
     
@@ -411,7 +744,7 @@ void setup() {
     ui_settings_set_callbacks(onSettingsBack, onSettingsClearVesc);
     
     // ========================================================================
-    // Check for saved VESC
+    // Check for saved VESC and prepare for app task
     // ========================================================================
     StoredVescInfo savedVesc = storage.getLastVesc();
     
@@ -421,13 +754,13 @@ void setup() {
         lvgl_port_unlock();
     }
     
-    delay(500);  // Brief pause to show complete status
+    delay(500);
     
     if (savedVesc.valid) {
         Serial.printf("[Boot] Found saved VESC: %s (%s)\n", 
                       savedVesc.name.c_str(), savedVesc.address.c_str());
         
-        // Auto-connect to saved VESC
+        // Show connecting screen
         if (lvgl_port_lock(100)) {
             ui_connecting_set_device(savedVesc.name.c_str(), savedVesc.address.c_str());
             ui_connecting_set_status("Reconnecting to saved VESC...");
@@ -437,28 +770,10 @@ void setup() {
         
         appState = STATE_CONNECTING;
         bleVesc.enableAutoReconnect(true);
-        
-        bool connected = bleVesc.connect(savedVesc.address, savedVesc.isRandom);
-        
-        if (!connected) {
-            Serial.println("[Boot] Failed to connect to saved VESC, starting scan");
-            
-            // Fall back to device selection
-            appState = STATE_BLE_SCANNING;
-            
-            if (lvgl_port_lock(100)) {
-                ui_device_select_set_scanning(true);
-                ui_screens_show(UI_SCREEN_DEVICE_SELECT);
-                lvgl_port_unlock();
-            }
-            
-            bleVesc.startScan();
-        }
+        needsConnectToSaved = true;
+        savedVescToConnect = savedVesc;
     } else {
-        // No saved VESC, start scanning
-        Serial.println("[Boot] No saved VESC, starting scan");
-        
-        appState = STATE_BLE_SCANNING;
+        Serial.println("[Boot] No saved VESC, will start scan");
         
         if (lvgl_port_lock(100)) {
             ui_device_select_set_scanning(true);
@@ -466,87 +781,44 @@ void setup() {
             lvgl_port_unlock();
         }
         
-        bleVesc.startScan();
+        appState = STATE_BLE_SCANNING;
+        needsInitialScan = true;
     }
     
-    Serial.println("\n[Boot] Setup complete!\n");
+    // ========================================================================
+    // Create Application Task on Core 0
+    // ========================================================================
+    Serial.println("[Boot] Creating application task on Core 0...");
+    
+    BaseType_t result = xTaskCreatePinnedToCore(
+        appTask,                    // Task function
+        "app_task",                 // Task name
+        APP_TASK_STACK_SIZE,        // Stack size
+        nullptr,                    // Task parameter
+        APP_TASK_PRIORITY,          // Priority
+        &appTaskHandle,             // Task handle
+        APP_TASK_CORE               // Core 0
+    );
+    
+    if (result != pdPASS) {
+        Serial.println("[Boot] ERROR: Failed to create app task");
+    }
+    
+    Serial.println("\n[Boot] Setup complete!");
+    Serial.printf("[Boot] Core 0: App task, WiFi, BLE, Web Server\n");
+    Serial.printf("[Boot] Core 1: LVGL display task only\n\n");
 }
 
 // ============================================================================
-// Main Loop
+// Main Loop - Runs on Core 1 (minimal, just yields to LVGL task)
 // ============================================================================
 
 void loop() {
-    unsigned long now = millis();
+    // The Arduino loop runs on Core 1 but all work is done by:
+    // - LVGL task (Core 1) - display rendering and UI updates via timer
+    // - App task (Core 0) - WiFi, BLE, state machine
+    // - Web server task (Core 0) - HTTP and WebSocket handling
     
-    // Update managers
-    wifiMgr.update();
-    bleVesc.update();
-    webServer.update();
-    
-    // ========================================================================
-    // State Machine Processing
-    // ========================================================================
-    switch (appState) {
-        case STATE_DASHBOARD: {
-            // Request telemetry periodically
-            if (now - lastTelemetryRequest >= VESC_DATA_REFRESH_MS) {
-                lastTelemetryRequest = now;
-                
-                if (bleVesc.isConnected()) {
-                    bleVesc.sendGetValues();
-                    
-                    // Also request PPM/ADC data occasionally
-                    static int requestCounter = 0;
-                    requestCounter++;
-                    if (requestCounter % 5 == 0) {
-                        bleVesc.sendGetDecodedPpm();
-                    } else if (requestCounter % 5 == 2) {
-                        bleVesc.sendGetDecodedAdc();
-                    }
-                }
-            }
-            
-            // Update WiFi status in dashboard
-            if (now - lastUIUpdate >= 1000) {
-                lastUIUpdate = now;
-                
-                if (lvgl_port_lock(10)) {
-                    ui_dashboard_set_wifi_status(
-                        wifiMgr.getIPAddress().c_str(),
-                        wifiMgr.isAccessPoint()
-                    );
-                    lvgl_port_unlock();
-                }
-            }
-            break;
-        }
-        
-        case STATE_RECONNECTING: {
-            // Check reconnection status
-            BLEState bleState = bleVesc.getState();
-            
-            if (bleState == BLE_STATE_IDLE) {
-                // Max reconnect attempts reached
-                Serial.println("[App] Reconnection failed, returning to device select");
-                
-                appState = STATE_DEVICE_SELECT;
-                
-                if (lvgl_port_lock(100)) {
-                    ui_screens_show(UI_SCREEN_DEVICE_SELECT);
-                    lvgl_port_unlock();
-                }
-            } else if (bleState == BLE_STATE_RECONNECTING) {
-                // Update attempt counter in UI
-                // (This would require tracking the attempt count)
-            }
-            break;
-        }
-        
-        default:
-            break;
-    }
-    
-    // Small delay to prevent watchdog issues
-    delay(5);
+    // Just yield to other tasks
+    vTaskDelay(pdMS_TO_TICKS(100));
 }

@@ -46,13 +46,12 @@
  */
 #define LVGL_PORT_TASK_MAX_DELAY_MS             (500)       // The maximum delay of the LVGL timer task, in milliseconds
 #define LVGL_PORT_TASK_MIN_DELAY_MS             (2)         // The minimum delay of the LVGL timer task, in milliseconds
-#define LVGL_PORT_TASK_STACK_SIZE               (6 * 1024)  // The stack size of the LVGL timer task, in bytes
-#define LVGL_PORT_TASK_PRIORITY                 (2)         // The priority of the LVGL timer task
-#ifdef ARDUINO_RUNNING_CORE
-#define LVGL_PORT_TASK_CORE                     (ARDUINO_RUNNING_CORE)  // Valid if using Arduino
-#else
-#define LVGL_PORT_TASK_CORE                     (1)                     // Valid if using ESP-IDF
-#endif
+#define LVGL_PORT_TASK_STACK_SIZE               (4 * 1024)  // The stack size of the LVGL timer task (reduced from 6KB)
+#define LVGL_PORT_TASK_PRIORITY                 (5)         // The priority of the LVGL timer task (higher = more priority)
+                                                            // Increased from 2 to 5 to prioritize display updates over
+                                                            // main loop and other tasks for smooth rendering
+#define LVGL_PORT_TASK_CORE                     (1)         // Pin LVGL task to Core 1 (display core)
+                                                            // Core 0 is used for WebServer only
                                                             // The core of the LVGL timer task, `-1` means the don't specify the core
                                                             // Default is the same as the main core
                                                             // This can be set to `1` only if the SoCs support dual-core,

@@ -1,4 +1,7 @@
 #include "ble_vesc.h"
+#include "esp_log.h"
+
+static const char* TAG = "BLE";
 
 // Singleton instance for static callback access
 static BLEVescManager* g_instance = nullptr;
@@ -202,78 +205,172 @@ bool BLEVescManager::connect(int deviceIndex) {
 }
 
 bool BLEVescManager::connect(const String& address, bool isRandom) {
-    Serial.printf("[BLE] Connecting to: %s (type: %s)\n", 
-                  address.c_str(), isRandom ? "random" : "public");
+    ESP_LOGI(TAG, "========== CONNECT START ==========");
+    ESP_LOGI(TAG, "Connecting to: %s (type: %s)", 
+             address.c_str(), isRandom ? "random" : "public");
     
     state = BLE_STATE_CONNECTING;
     
-    // Clean up existing connection
+    // Clean up existing connection thoroughly
     if (pClient) {
+        ESP_LOGI(TAG, "Cleaning up previous connection...");
         if (pClient->isConnected()) {
             pClient->disconnect();
+            delay(500);  // Give BLE stack time to disconnect
         }
         delete pClient;
         pClient = nullptr;
+        delay(500);  // Give BLE stack time to release resources
     }
     
+    // Clear characteristic pointers
+    pRemoteCharTX = nullptr;
+    pRemoteCharRX = nullptr;
+    
+    // Small delay to ensure BLE stack is ready
+    delay(100);
+    
+    ESP_LOGI(TAG, "Free heap before createClient: %d", ESP.getFreeHeap());
+    
     // Create new client
+    ESP_LOGI(TAG, "Creating BLE client...");
     pClient = BLEDevice::createClient();
+    if (!pClient) {
+        ESP_LOGE(TAG, "Failed to create BLE client (out of memory?)");
+        state = BLE_STATE_DISCONNECTED;
+        return false;
+    }
+    ESP_LOGI(TAG, "BLE client created successfully");
     pClient->setClientCallbacks(new VescClientCallbacks());
     
     // Try to connect with specified address type first
     BLEAddress bleAddress(address.c_str());
     esp_ble_addr_type_t addrType = isRandom ? BLE_ADDR_TYPE_RANDOM : BLE_ADDR_TYPE_PUBLIC;
     
-    Serial.printf("[BLE] Attempting connection with %s address type...\n", 
-                  isRandom ? "RANDOM" : "PUBLIC");
+    ESP_LOGI(TAG, "Attempting connection with %s address type...", 
+             isRandom ? "RANDOM" : "PUBLIC");
     
-    if (!pClient->connect(bleAddress, addrType)) {
+    ESP_LOGI(TAG, "Calling pClient->connect()...");
+    
+    bool connectResult = pClient->connect(bleAddress, addrType);
+    
+    ESP_LOGI(TAG, "pClient->connect() returned: %s", connectResult ? "true" : "false");
+    
+    if (!connectResult) {
         // Try the other address type
         addrType = isRandom ? BLE_ADDR_TYPE_PUBLIC : BLE_ADDR_TYPE_RANDOM;
-        Serial.printf("[BLE] First attempt failed, trying %s address type...\n",
-                      isRandom ? "PUBLIC" : "RANDOM");
+        ESP_LOGI(TAG, "First attempt failed, trying %s address type...",
+                 isRandom ? "PUBLIC" : "RANDOM");
         
-        if (!pClient->connect(bleAddress, addrType)) {
-            Serial.println("[BLE] Connection failed");
+        delay(500);  // Allow BLE stack to recover from failed attempt
+        
+        ESP_LOGI(TAG, "Calling pClient->connect() (second attempt)...");
+        
+        connectResult = pClient->connect(bleAddress, addrType);
+        
+        ESP_LOGI(TAG, "Second pClient->connect() returned: %s", connectResult ? "true" : "false");
+        
+        if (!connectResult) {
+            ESP_LOGE(TAG, "Connection failed");
+            ESP_LOGI(TAG, "Free heap after failure: %d", ESP.getFreeHeap());
             state = BLE_STATE_DISCONNECTED;
             delete pClient;
             pClient = nullptr;
+            delay(500);  // Allow BLE stack to clean up
             return false;
         }
     }
     
-    Serial.println("[BLE] Connected! Stabilizing...");
-    delay(2000);  // Critical stabilization delay for VESC BLE modules
+    ESP_LOGI(TAG, "Connected! Stabilizing...");
+    delay(1000);  // Initial stabilization
     
-    // Get Nordic UART Service
-    Serial.println("[BLE] Getting UART service...");
+    // Set MTU - helps with service discovery on some devices
+    ESP_LOGI(TAG, "Setting MTU to 185...");
+    pClient->setMTU(185);
+    delay(500);
+    
+    ESP_LOGI(TAG, "MTU set, stabilizing further...");
+    delay(1000);  // Additional stabilization after MTU negotiation
+    
+    ESP_LOGI(TAG, "Stabilization complete, getting services...");
+    
+    // Check if still connected before service discovery
+    if (!pClient->isConnected()) {
+        ESP_LOGE(TAG, "Connection lost during stabilization!");
+        delete pClient;
+        pClient = nullptr;
+        delay(300);
+        state = BLE_STATE_DISCONNECTED;
+        return false;
+    }
+    ESP_LOGI(TAG, "Still connected, proceeding with service discovery...");
+    
+    // First, get all services (this forces service discovery)
+    ESP_LOGI(TAG, "Calling pClient->getServices() to discover all services...");
+    std::map<std::string, BLERemoteService*>* services = pClient->getServices();
+    
+    if (!services || services->empty()) {
+        ESP_LOGE(TAG, "No services discovered!");
+        pClient->disconnect();
+        delay(300);
+        delete pClient;
+        pClient = nullptr;
+        delay(300);
+        state = BLE_STATE_DISCONNECTED;
+        return false;
+    }
+    
+    ESP_LOGI(TAG, "Discovered %d services:", services->size());
+    for (auto& svc : *services) {
+        ESP_LOGI(TAG, "  Service: %s", svc.first.c_str());
+    }
+    
+    // Now look for the Nordic UART Service
+    ESP_LOGI(TAG, "Looking for NUS service: %s", NUS_SERVICE_UUID);
     BLEUUID serviceUUID(NUS_SERVICE_UUID);
-    BLERemoteService* pService = pClient->getService(serviceUUID);
+    BLERemoteService* pService = nullptr;
+    
+    // Try to find by UUID string match
+    for (auto& svc : *services) {
+        if (svc.first == NUS_SERVICE_UUID) {
+            pService = svc.second;
+            ESP_LOGI(TAG, "Found NUS service by exact match");
+            break;
+        }
+    }
+    
+    // If not found by string, try getService as fallback
+    if (!pService) {
+        ESP_LOGI(TAG, "Trying getService() as fallback...");
+        pService = pClient->getService(serviceUUID);
+    }
     
     if (!pService) {
-        Serial.println("[BLE] Nordic UART service not found");
-        Serial.println("[BLE] Available services:");
-        std::map<std::string, BLERemoteService*>* services = pClient->getServices();
-        for (auto& svc : *services) {
-            Serial.printf("  - %s\n", svc.first.c_str());
-        }
+        ESP_LOGE(TAG, "Nordic UART service not found in discovered services!");
         pClient->disconnect();
+        delay(300);
         delete pClient;
         pClient = nullptr;
+        delay(300);  // Allow BLE stack to clean up
         state = BLE_STATE_DISCONNECTED;
         return false;
     }
     
-    Serial.println("[BLE] Found UART service");
+    ESP_LOGI(TAG, "Found UART service!");
     
     // Get characteristics
+    ESP_LOGI(TAG, "Setting up characteristics...");
     if (!setupCharacteristics(pService)) {
+        ESP_LOGE(TAG, "Failed to setup characteristics");
         pClient->disconnect();
+        delay(300);
         delete pClient;
         pClient = nullptr;
+        delay(300);  // Allow BLE stack to clean up
         state = BLE_STATE_DISCONNECTED;
         return false;
     }
+    ESP_LOGI(TAG, "Characteristics setup complete");
     
     // Store connected device info
     for (auto& d : discoveredDevices) {
@@ -293,64 +390,73 @@ bool BLEVescManager::connect(const String& address, bool isRandom) {
     telemetry.reset();
     protocol.clearBuffer();
     
-    Serial.println("[BLE] Connection complete!");
+    ESP_LOGI(TAG, "========== CONNECTION COMPLETE ==========");
     
     if (callbacks) {
+        ESP_LOGI(TAG, "Calling onConnected callback...");
         callbacks->onConnected(connectedDevice);
     }
     
     // Send initial commands
+    ESP_LOGI(TAG, "Sending initial commands...");
     delay(500);
     sendAlive();
     delay(300);
     sendGetValues();
     
+    ESP_LOGI(TAG, "Initial commands sent, returning true");
     return true;
 }
 
 bool BLEVescManager::setupCharacteristics(BLERemoteService* pService) {
     // Get TX characteristic (for receiving data from VESC)
-    Serial.println("[BLE] Getting TX characteristic...");
+    ESP_LOGI(TAG, "Getting TX characteristic...");
     BLEUUID txUUID(NUS_TX_CHAR_UUID);
     pRemoteCharTX = pService->getCharacteristic(txUUID);
     
     if (!pRemoteCharTX) {
-        Serial.println("[BLE] TX characteristic not found");
+        ESP_LOGE(TAG, "TX characteristic not found");
         return false;
     }
+    ESP_LOGI(TAG, "TX characteristic found");
     
     // Get RX characteristic (for sending data to VESC)
-    Serial.println("[BLE] Getting RX characteristic...");
+    ESP_LOGI(TAG, "Getting RX characteristic...");
     BLEUUID rxUUID(NUS_RX_CHAR_UUID);
     pRemoteCharRX = pService->getCharacteristic(rxUUID);
     
     if (!pRemoteCharRX) {
-        Serial.println("[BLE] RX characteristic not found");
+        ESP_LOGE(TAG, "RX characteristic not found");
         return false;
     }
+    ESP_LOGI(TAG, "RX characteristic found");
     
-    Serial.println("[BLE] Found both characteristics");
+    ESP_LOGI(TAG, "Found both characteristics");
     
     // Register for notifications
     if (pRemoteCharTX->canNotify()) {
-        Serial.println("[BLE] Registering for notifications...");
+        ESP_LOGI(TAG, "Registering for notifications...");
         pRemoteCharTX->registerForNotify(notifyCallbackStatic);
         
         // Write to CCCD descriptor
+        ESP_LOGI(TAG, "Writing CCCD descriptor...");
         BLERemoteDescriptor* pDescriptor = pRemoteCharTX->getDescriptor(BLEUUID((uint16_t)0x2902));
         if (pDescriptor) {
             uint8_t notifyValue[] = {0x01, 0x00};
             pDescriptor->writeValue(notifyValue, 2, true);
-            Serial.println("[BLE] CCCD descriptor written");
+            ESP_LOGI(TAG, "CCCD descriptor written");
+        } else {
+            ESP_LOGW(TAG, "CCCD descriptor not found, notifications may not work");
         }
         
-        Serial.println("[BLE] Notifications enabled");
+        ESP_LOGI(TAG, "Notifications enabled");
     } else {
-        Serial.println("[BLE] TX characteristic cannot notify");
+        ESP_LOGE(TAG, "TX characteristic cannot notify");
         return false;
     }
     
     delay(500);  // Allow notification setup to complete
+    ESP_LOGI(TAG, "setupCharacteristics complete");
     return true;
 }
 

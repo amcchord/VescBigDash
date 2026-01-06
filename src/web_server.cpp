@@ -20,7 +20,11 @@ WebServerManager::WebServerManager()
     , vescMgr(nullptr)
     , lastBroadcast(0)
     , isRunning(false)
+    , webTaskHandle(nullptr)
+    , telemetryMutex(nullptr)
+    , hasPendingTelemetry(false)
 {
+    memset(&pendingTelemetry, 0, sizeof(pendingTelemetry));
 }
 
 WebServerManager::~WebServerManager() {
@@ -42,6 +46,13 @@ void WebServerManager::begin(BLEVescManager* vescManager) {
     Serial.println("[Web] Starting web server...");
     Serial.printf("[Web] Embedded %d web files\n", WEB_FILES_COUNT);
     
+    // Create mutex for telemetry queue
+    telemetryMutex = xSemaphoreCreateMutex();
+    if (telemetryMutex == nullptr) {
+        Serial.println("[Web] ERROR: Failed to create telemetry mutex");
+        return;
+    }
+    
     server = new AsyncWebServer(WEB_SERVER_PORT);
     ws = new AsyncWebSocket("/ws");
     
@@ -59,12 +70,40 @@ void WebServerManager::begin(BLEVescManager* vescManager) {
     server->begin();
     isRunning = true;
     
-    Serial.printf("[Web] Server started on port %d\n", WEB_SERVER_PORT);
+    // Create web server task on Core 0 (network core)
+    BaseType_t result = xTaskCreatePinnedToCore(
+        webServerTask,              // Task function
+        "web_server",               // Task name
+        WEB_SERVER_TASK_STACK_SIZE, // Stack size
+        this,                       // Task parameter (this pointer)
+        WEB_SERVER_TASK_PRIORITY,   // Priority
+        &webTaskHandle,             // Task handle
+        WEB_SERVER_TASK_CORE        // Core ID (0 = network core)
+    );
+    
+    if (result != pdPASS) {
+        Serial.println("[Web] ERROR: Failed to create web server task");
+    } else {
+        Serial.printf("[Web] Server started on port %d, task on Core %d\n", 
+                      WEB_SERVER_PORT, WEB_SERVER_TASK_CORE);
+    }
 }
 
 void WebServerManager::stop() {
     if (!isRunning) {
         return;
+    }
+    
+    // Stop the task first
+    isRunning = false;
+    
+    // Wait a bit for task to finish
+    vTaskDelay(pdMS_TO_TICKS(100));
+    
+    // Delete task if it exists
+    if (webTaskHandle != nullptr) {
+        vTaskDelete(webTaskHandle);
+        webTaskHandle = nullptr;
     }
     
     if (ws) {
@@ -79,8 +118,13 @@ void WebServerManager::stop() {
         server = nullptr;
     }
     
+    // Clean up mutex
+    if (telemetryMutex != nullptr) {
+        vSemaphoreDelete(telemetryMutex);
+        telemetryMutex = nullptr;
+    }
+    
     webServerInstance = nullptr;
-    isRunning = false;
     Serial.println("[Web] Server stopped");
 }
 
@@ -454,10 +498,28 @@ String WebServerManager::generateStatusJson() {
 }
 
 // ----------------------------------------------------------------------------
-// Update Loop
+// FreeRTOS Task
 // ----------------------------------------------------------------------------
 
-void WebServerManager::update() {
+void WebServerManager::webServerTask(void* param) {
+    WebServerManager* mgr = static_cast<WebServerManager*>(param);
+    
+    Serial.printf("[Web] Task started on Core %d\n", xPortGetCoreID());
+    
+    while (mgr->isRunning) {
+        mgr->updateInternal();
+        vTaskDelay(pdMS_TO_TICKS(WEB_SERVER_UPDATE_INTERVAL_MS));
+    }
+    
+    Serial.println("[Web] Task ending");
+    vTaskDelete(nullptr);
+}
+
+// ----------------------------------------------------------------------------
+// Update Loop (runs on Core 0)
+// ----------------------------------------------------------------------------
+
+void WebServerManager::updateInternal() {
     if (!isRunning || !ws) {
         return;
     }
@@ -465,14 +527,32 @@ void WebServerManager::update() {
     // Clean up disconnected clients
     ws->cleanupClients();
     
-    // Broadcast telemetry at defined interval
-    unsigned long now = millis();
-    if (now - lastBroadcast >= TELEMETRY_BROADCAST_MS) {
-        lastBroadcast = now;
-        
-        if (vescMgr && vescMgr->hasFreshData()) {
-            broadcastTelemetry(vescMgr->getTelemetry());
+    // Check for pending telemetry to broadcast
+    if (hasPendingTelemetry && telemetryMutex != nullptr) {
+        if (xSemaphoreTake(telemetryMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+            if (hasPendingTelemetry) {
+                broadcastTelemetry(pendingTelemetry);
+                hasPendingTelemetry = false;
+            }
+            xSemaphoreGive(telemetryMutex);
         }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Thread-safe Telemetry Queue
+// ----------------------------------------------------------------------------
+
+void WebServerManager::queueTelemetryBroadcast(const VescTelemetry& telemetry) {
+    if (!isRunning || telemetryMutex == nullptr) {
+        return;
+    }
+    
+    // Try to acquire mutex with short timeout
+    if (xSemaphoreTake(telemetryMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+        memcpy(&pendingTelemetry, &telemetry, sizeof(VescTelemetry));
+        hasPendingTelemetry = true;
+        xSemaphoreGive(telemetryMutex);
     }
 }
 

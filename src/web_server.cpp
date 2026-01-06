@@ -1,0 +1,490 @@
+#include "web_server.h"
+#include "ble_vesc.h"
+#include "vesc_config.h"
+#include "web_content.h"
+
+// Global instance
+WebServerManager webServer;
+
+// Temporary buffer for POST body handling
+static String postBodyBuffer;
+static WebServerManager* webServerInstance = nullptr;
+
+// ----------------------------------------------------------------------------
+// Constructor / Destructor
+// ----------------------------------------------------------------------------
+
+WebServerManager::WebServerManager()
+    : server(nullptr)
+    , ws(nullptr)
+    , vescMgr(nullptr)
+    , lastBroadcast(0)
+    , isRunning(false)
+{
+}
+
+WebServerManager::~WebServerManager() {
+    stop();
+}
+
+// ----------------------------------------------------------------------------
+// Initialization
+// ----------------------------------------------------------------------------
+
+void WebServerManager::begin(BLEVescManager* vescManager) {
+    if (isRunning) {
+        return;
+    }
+    
+    vescMgr = vescManager;
+    webServerInstance = this;
+    
+    Serial.println("[Web] Starting web server...");
+    Serial.printf("[Web] Embedded %d web files\n", WEB_FILES_COUNT);
+    
+    server = new AsyncWebServer(WEB_SERVER_PORT);
+    ws = new AsyncWebSocket("/ws");
+    
+    // Setup WebSocket handler
+    ws->onEvent([this](AsyncWebSocket* server, AsyncWebSocketClient* client,
+                       AwsEventType type, void* arg, uint8_t* data, size_t len) {
+        this->onWsEvent(server, client, type, arg, data, len);
+    });
+    
+    server->addHandler(ws);
+    
+    // Setup routes
+    setupRoutes();
+    
+    server->begin();
+    isRunning = true;
+    
+    Serial.printf("[Web] Server started on port %d\n", WEB_SERVER_PORT);
+}
+
+void WebServerManager::stop() {
+    if (!isRunning) {
+        return;
+    }
+    
+    if (ws) {
+        ws->closeAll();
+        delete ws;
+        ws = nullptr;
+    }
+    
+    if (server) {
+        server->end();
+        delete server;
+        server = nullptr;
+    }
+    
+    webServerInstance = nullptr;
+    isRunning = false;
+    Serial.println("[Web] Server stopped");
+}
+
+// ----------------------------------------------------------------------------
+// Route Setup
+// ----------------------------------------------------------------------------
+
+void WebServerManager::setupRoutes() {
+    // Setup API routes first (more specific)
+    setupApiRoutes();
+    
+    // Setup static file serving from embedded PROGMEM
+    setupStaticFiles();
+    
+    // 404 handler
+    server->onNotFound([](AsyncWebServerRequest* request) {
+        request->send(404, "text/plain", "Not Found");
+    });
+}
+
+void WebServerManager::setupStaticFiles() {
+    // Serve index.html for root
+    server->on("/", HTTP_GET, [](AsyncWebServerRequest* request) {
+        const WebFile* file = findWebFile("/index.html");
+        if (file) {
+            AsyncWebServerResponse* response = request->beginResponse(
+                200, file->mimeType, file->data, file->length);
+            response->addHeader("Content-Encoding", "gzip");
+            response->addHeader("Cache-Control", "no-cache");
+            request->send(response);
+        } else {
+            request->send(404, "text/plain", "Index not found");
+        }
+    });
+    
+    // Serve all embedded files with gzip encoding
+    server->on("/css/*", HTTP_GET, [](AsyncWebServerRequest* request) {
+        String path = request->url();
+        const WebFile* file = findWebFile(path.c_str());
+        if (file) {
+            AsyncWebServerResponse* response = request->beginResponse(
+                200, file->mimeType, file->data, file->length);
+            response->addHeader("Content-Encoding", "gzip");
+            response->addHeader("Cache-Control", "max-age=86400");
+            request->send(response);
+        } else {
+            request->send(404, "text/plain", "Not Found");
+        }
+    });
+    
+    server->on("/js/*", HTTP_GET, [](AsyncWebServerRequest* request) {
+        String path = request->url();
+        const WebFile* file = findWebFile(path.c_str());
+        if (file) {
+            AsyncWebServerResponse* response = request->beginResponse(
+                200, file->mimeType, file->data, file->length);
+            response->addHeader("Content-Encoding", "gzip");
+            response->addHeader("Cache-Control", "max-age=86400");
+            request->send(response);
+        } else {
+            request->send(404, "text/plain", "Not Found");
+        }
+    });
+    
+    server->on("/lib/*", HTTP_GET, [](AsyncWebServerRequest* request) {
+        String path = request->url();
+        const WebFile* file = findWebFile(path.c_str());
+        if (file) {
+            AsyncWebServerResponse* response = request->beginResponse(
+                200, file->mimeType, file->data, file->length);
+            response->addHeader("Content-Encoding", "gzip");
+            response->addHeader("Cache-Control", "max-age=86400");
+            request->send(response);
+        } else {
+            request->send(404, "text/plain", "Not Found");
+        }
+    });
+}
+
+void WebServerManager::setupApiRoutes() {
+    // Telemetry API (polling fallback)
+    server->on("/api/telemetry", HTTP_GET, [this](AsyncWebServerRequest* request) {
+        handleGetTelemetry(request);
+    });
+    
+    // Status API
+    server->on("/api/status", HTTP_GET, [this](AsyncWebServerRequest* request) {
+        handleGetStatus(request);
+    });
+    
+    // IMPORTANT: Register more specific routes FIRST before general routes
+    // Request config from VESC (must be before /api/config/motor POST)
+    server->on("/api/config/motor/read", HTTP_POST, [this](AsyncWebServerRequest* request) {
+        Serial.println("[Web] Motor config read request");
+        if (vescMgr && vescMgr->isConnected()) {
+            vescConfig.requestMotorConfig();
+            request->send(200, "application/json", "{\"success\":true,\"message\":\"Config request sent\"}");
+        } else {
+            request->send(503, "application/json", "{\"success\":false,\"error\":\"VESC not connected\"}");
+        }
+    });
+    
+    server->on("/api/config/app/read", HTTP_POST, [this](AsyncWebServerRequest* request) {
+        Serial.println("[Web] App config read request");
+        if (vescMgr && vescMgr->isConnected()) {
+            vescConfig.requestAppConfig();
+            request->send(200, "application/json", "{\"success\":true,\"message\":\"Config request sent\"}");
+        } else {
+            request->send(503, "application/json", "{\"success\":false,\"error\":\"VESC not connected\"}");
+        }
+    });
+    
+    // Motor config GET
+    server->on("/api/config/motor", HTTP_GET, [this](AsyncWebServerRequest* request) {
+        handleGetMotorConfig(request);
+    });
+    
+    // Motor config POST - using body handler
+    server->on("/api/config/motor", HTTP_POST, 
+        // Request handler
+        [](AsyncWebServerRequest* request) {
+            // This is called after body has been received
+            if (postBodyBuffer.length() > 0 && webServerInstance) {
+                if (vescConfig.motorConfigFromJson(postBodyBuffer)) {
+                    bool success = vescConfig.writeMotorConfig(vescConfig.getMotorConfig());
+                    if (success) {
+                        request->send(200, "application/json", "{\"success\":true}");
+                    } else {
+                        request->send(200, "application/json", "{\"success\":false,\"error\":\"Write to VESC not fully implemented\"}");
+                    }
+                } else {
+                    request->send(400, "application/json", "{\"success\":false,\"error\":\"Invalid JSON\"}");
+                }
+            } else {
+                request->send(400, "application/json", "{\"success\":false,\"error\":\"No body received\"}");
+            }
+            postBodyBuffer = "";
+        },
+        // Upload handler (not used)
+        nullptr,
+        // Body handler
+        [](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+            if (index == 0) {
+                postBodyBuffer = "";
+            }
+            for (size_t i = 0; i < len; i++) {
+                postBodyBuffer += (char)data[i];
+            }
+        }
+    );
+    
+    // App config GET
+    server->on("/api/config/app", HTTP_GET, [this](AsyncWebServerRequest* request) {
+        handleGetAppConfig(request);
+    });
+    
+    // App config POST - using body handler
+    server->on("/api/config/app", HTTP_POST, 
+        // Request handler
+        [](AsyncWebServerRequest* request) {
+            if (postBodyBuffer.length() > 0 && webServerInstance) {
+                if (vescConfig.appConfigFromJson(postBodyBuffer)) {
+                    bool success = vescConfig.writeAppConfig(vescConfig.getAppConfig());
+                    if (success) {
+                        request->send(200, "application/json", "{\"success\":true}");
+                    } else {
+                        request->send(200, "application/json", "{\"success\":false,\"error\":\"Write to VESC not fully implemented\"}");
+                    }
+                } else {
+                    request->send(400, "application/json", "{\"success\":false,\"error\":\"Invalid JSON\"}");
+                }
+            } else {
+                request->send(400, "application/json", "{\"success\":false,\"error\":\"No body received\"}");
+            }
+            postBodyBuffer = "";
+        },
+        nullptr,
+        [](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+            if (index == 0) {
+                postBodyBuffer = "";
+            }
+            for (size_t i = 0; i < len; i++) {
+                postBodyBuffer += (char)data[i];
+            }
+        }
+    );
+    
+    // VESC reboot
+    server->on("/api/vesc/reboot", HTTP_POST, [this](AsyncWebServerRequest* request) {
+        handleVescReboot(request);
+    });
+    
+    // Health check
+    server->on("/health", HTTP_GET, [](AsyncWebServerRequest* request) {
+        request->send(200, "text/plain", "OK");
+    });
+}
+
+// ----------------------------------------------------------------------------
+// API Handlers
+// ----------------------------------------------------------------------------
+
+void WebServerManager::handleGetTelemetry(AsyncWebServerRequest* request) {
+    if (!vescMgr) {
+        request->send(500, "application/json", "{\"error\":\"No VESC manager\"}");
+        return;
+    }
+    
+    const VescTelemetry& telem = vescMgr->getTelemetry();
+    String json = generateTelemetryJson(telem);
+    request->send(200, "application/json", json);
+}
+
+void WebServerManager::handleGetStatus(AsyncWebServerRequest* request) {
+    String json = generateStatusJson();
+    request->send(200, "application/json", json);
+}
+
+void WebServerManager::handleGetMotorConfig(AsyncWebServerRequest* request) {
+    String json = vescConfig.motorConfigToJson();
+    request->send(200, "application/json", json);
+}
+
+void WebServerManager::handleGetAppConfig(AsyncWebServerRequest* request) {
+    String json = vescConfig.appConfigToJson();
+    request->send(200, "application/json", json);
+}
+
+void WebServerManager::handleVescReboot(AsyncWebServerRequest* request) {
+    if (!vescMgr || !vescMgr->isConnected()) {
+        request->send(503, "application/json", "{\"success\":false,\"error\":\"VESC not connected\"}");
+        return;
+    }
+    
+    vescMgr->sendCommand(COMM_REBOOT);
+    request->send(200, "application/json", "{\"success\":true,\"message\":\"Reboot command sent\"}");
+}
+
+// ----------------------------------------------------------------------------
+// WebSocket Handlers
+// ----------------------------------------------------------------------------
+
+void WebServerManager::onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* client,
+                                  AwsEventType type, void* arg, uint8_t* data, size_t len) {
+    switch (type) {
+        case WS_EVT_CONNECT:
+            Serial.printf("[Web] WS client #%u connected\n", client->id());
+            break;
+            
+        case WS_EVT_DISCONNECT:
+            Serial.printf("[Web] WS client #%u disconnected\n", client->id());
+            break;
+            
+        case WS_EVT_DATA:
+            handleWsMessage(client, data, len);
+            break;
+            
+        case WS_EVT_PONG:
+            break;
+            
+        case WS_EVT_ERROR:
+            Serial.printf("[Web] WS error on client #%u\n", client->id());
+            break;
+    }
+}
+
+void WebServerManager::handleWsMessage(AsyncWebSocketClient* client, uint8_t* data, size_t len) {
+    // Parse incoming WebSocket message
+    JsonDocument doc;
+    DeserializationError error = deserializeJson(doc, data, len);
+    
+    if (error) {
+        return;
+    }
+    
+    const char* type = doc["type"];
+    if (!type) return;
+    
+    if (strcmp(type, "ping") == 0) {
+        client->text("{\"type\":\"pong\"}");
+    } else if (strcmp(type, "getStatus") == 0) {
+        String status = "{\"type\":\"status\",\"data\":" + generateStatusJson() + "}";
+        client->text(status);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Telemetry Broadcasting
+// ----------------------------------------------------------------------------
+
+void WebServerManager::broadcastTelemetry(const VescTelemetry& telemetry) {
+    if (!ws || ws->count() == 0) {
+        return;
+    }
+    
+    String json = "{\"type\":\"telemetry\",\"data\":" + generateTelemetryJson(telemetry) + "}";
+    ws->textAll(json);
+}
+
+String WebServerManager::generateTelemetryJson(const VescTelemetry& telemetry) {
+    JsonDocument doc;
+    
+    doc["voltage"] = telemetry.voltage;
+    doc["currentIn"] = telemetry.currentIn;
+    doc["currentMotor"] = telemetry.currentMotor;
+    doc["peakCurrent"] = telemetry.peakCurrent;
+    doc["rpm"] = telemetry.rpm;
+    doc["ampHours"] = telemetry.ampHours;
+    doc["ampHoursCharged"] = telemetry.ampHoursCharged;
+    doc["wattHours"] = telemetry.wattHours;
+    doc["wattHoursCharged"] = telemetry.wattHoursCharged;
+    doc["tempFet"] = telemetry.tempFet;
+    doc["tempMotor"] = telemetry.tempMotor;
+    doc["duty"] = telemetry.dutyNow;
+    doc["cellCount"] = telemetry.cellCount;
+    doc["cellVoltage"] = telemetry.cellVoltage;
+    doc["batteryPercent"] = telemetry.batteryPercent;
+    doc["faultCode"] = telemetry.faultCode;
+    doc["faultString"] = VescProtocol::faultCodeToString(telemetry.faultCode);
+    doc["tachometer"] = telemetry.tachometer;
+    doc["tachometerAbs"] = telemetry.tachometerAbs;
+    doc["valid"] = telemetry.valid;
+    doc["timestamp"] = millis();
+    
+    // PPM/ADC input values
+    doc["ppmValue"] = telemetry.ppmValue;
+    doc["adcValue"] = telemetry.adcValue;
+    doc["adcValue2"] = telemetry.adcValue2;
+    doc["ppmValid"] = telemetry.ppmValid;
+    doc["adcValid"] = telemetry.adcValid;
+    
+    // Calculate power
+    doc["power"] = telemetry.voltage * telemetry.currentIn;
+    
+    String output;
+    serializeJson(doc, output);
+    return output;
+}
+
+String WebServerManager::generateStatusJson() {
+    JsonDocument doc;
+    
+    doc["connected"] = (vescMgr && vescMgr->isConnected());
+    
+    if (vescMgr) {
+        const BLEDeviceInfo& device = vescMgr->getConnectedDevice();
+        doc["deviceName"] = device.name;
+        doc["deviceAddress"] = device.address;
+        doc["rssi"] = device.rssi;
+        
+        BLEState state = vescMgr->getState();
+        switch (state) {
+            case BLE_STATE_IDLE: doc["state"] = "idle"; break;
+            case BLE_STATE_SCANNING: doc["state"] = "scanning"; break;
+            case BLE_STATE_SCAN_COMPLETE: doc["state"] = "scan_complete"; break;
+            case BLE_STATE_CONNECTING: doc["state"] = "connecting"; break;
+            case BLE_STATE_CONNECTED: doc["state"] = "connected"; break;
+            case BLE_STATE_DISCONNECTED: doc["state"] = "disconnected"; break;
+            case BLE_STATE_RECONNECTING: doc["state"] = "reconnecting"; break;
+            default: doc["state"] = "unknown"; break;
+        }
+    }
+    
+    doc["wsClients"] = getClientCount();
+    doc["uptime"] = millis() / 1000;
+    doc["freeHeap"] = ESP.getFreeHeap();
+    
+    String output;
+    serializeJson(doc, output);
+    return output;
+}
+
+// ----------------------------------------------------------------------------
+// Update Loop
+// ----------------------------------------------------------------------------
+
+void WebServerManager::update() {
+    if (!isRunning || !ws) {
+        return;
+    }
+    
+    // Clean up disconnected clients
+    ws->cleanupClients();
+    
+    // Broadcast telemetry at defined interval
+    unsigned long now = millis();
+    if (now - lastBroadcast >= TELEMETRY_BROADCAST_MS) {
+        lastBroadcast = now;
+        
+        if (vescMgr && vescMgr->hasFreshData()) {
+            broadcastTelemetry(vescMgr->getTelemetry());
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Connection Info
+// ----------------------------------------------------------------------------
+
+int WebServerManager::getClientCount() {
+    if (!ws) return 0;
+    return ws->count();
+}
+
+bool WebServerManager::hasClients() {
+    return getClientCount() > 0;
+}

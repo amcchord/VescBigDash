@@ -1,0 +1,496 @@
+#include "ui_dashboard.h"
+#include "config.h"
+#include <stdio.h>
+
+// Global dashboard instance
+ui_dashboard_t g_dashboard;
+
+// Button callbacks
+static ui_dashboard_btn_cb_t g_menu_cb = NULL;
+static ui_dashboard_btn_cb_t g_disconnect_cb = NULL;
+static ui_dashboard_btn_cb_t g_settings_cb = NULL;
+
+// ============================================================================
+// Internal Button Event Handlers
+// ============================================================================
+
+static void menu_btn_event_cb(lv_event_t* e) {
+    if (g_menu_cb) {
+        g_menu_cb();
+    }
+}
+
+static void disconnect_btn_event_cb(lv_event_t* e) {
+    if (g_disconnect_cb) {
+        g_disconnect_cb();
+    }
+}
+
+static void settings_btn_event_cb(lv_event_t* e) {
+    if (g_settings_cb) {
+        g_settings_cb();
+    }
+}
+
+// ============================================================================
+// Dashboard Creation
+// ============================================================================
+
+void ui_dashboard_create(void) {
+    // Create screen
+    g_dashboard.screen = lv_obj_create(NULL);
+    lv_obj_add_style(g_dashboard.screen, &style_screen, LV_STATE_DEFAULT);
+    lv_obj_clear_flag(g_dashboard.screen, LV_OBJ_FLAG_SCROLLABLE);
+    
+    // ========================================================================
+    // Status Bar (Top - 30px)
+    // ========================================================================
+    g_dashboard.status_bar = lv_obj_create(g_dashboard.screen);
+    lv_obj_set_size(g_dashboard.status_bar, 800, 30);
+    lv_obj_align(g_dashboard.status_bar, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_add_style(g_dashboard.status_bar, &style_status_bar, LV_STATE_DEFAULT);
+    lv_obj_clear_flag(g_dashboard.status_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(g_dashboard.status_bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(g_dashboard.status_bar, LV_FLEX_ALIGN_SPACE_BETWEEN, 
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    
+    // WiFi status
+    g_dashboard.wifi_label = lv_label_create(g_dashboard.status_bar);
+    lv_label_set_text(g_dashboard.wifi_label, "WiFi: --");
+    lv_obj_add_style(g_dashboard.wifi_label, &style_label_status, LV_STATE_DEFAULT);
+    
+    // BLE status
+    g_dashboard.ble_label = lv_label_create(g_dashboard.status_bar);
+    lv_label_set_text(g_dashboard.ble_label, "BLE: --");
+    lv_obj_add_style(g_dashboard.ble_label, &style_label_status, LV_STATE_DEFAULT);
+    
+    // Time/uptime
+    g_dashboard.time_label = lv_label_create(g_dashboard.status_bar);
+    lv_label_set_text(g_dashboard.time_label, "00:00:00");
+    lv_obj_add_style(g_dashboard.time_label, &style_label_status, LV_STATE_DEFAULT);
+    
+    // ========================================================================
+    // Main Content Area
+    // ========================================================================
+    lv_obj_t* content = lv_obj_create(g_dashboard.screen);
+    lv_obj_set_size(content, 800, 400);
+    lv_obj_align(content, LV_ALIGN_TOP_MID, 0, 30);
+    lv_obj_set_style_bg_opa(content, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(content, 0, 0);
+    lv_obj_set_style_pad_all(content, 10, 0);
+    lv_obj_clear_flag(content, LV_OBJ_FLAG_SCROLLABLE);
+    
+    // ========================================================================
+    // Top Gauges Row (Voltage, Current, Power)
+    // ========================================================================
+    lv_obj_t* gauges_row = lv_obj_create(content);
+    lv_obj_set_size(gauges_row, 780, 180);
+    lv_obj_align(gauges_row, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_bg_opa(gauges_row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(gauges_row, 0, 0);
+    lv_obj_set_style_pad_all(gauges_row, 0, 0);
+    lv_obj_clear_flag(gauges_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(gauges_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(gauges_row, LV_FLEX_ALIGN_SPACE_EVENLY, 
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    
+    // Voltage gauge
+    g_dashboard.voltage_card = ui_create_metric_card(gauges_row, "VOLTAGE", "V",
+                                                      UI_COLOR_LV_GREEN, true, 
+                                                      240, 170);
+    
+    // Current gauge
+    g_dashboard.current_card = ui_create_metric_card(gauges_row, "CURRENT", "A",
+                                                      UI_COLOR_LV_CYAN, true, 
+                                                      240, 170);
+    
+    // Power gauge
+    g_dashboard.power_card = ui_create_metric_card(gauges_row, "POWER", "W",
+                                                    UI_COLOR_LV_ORANGE, true, 
+                                                    240, 170);
+    
+    // ========================================================================
+    // Middle Row (Battery and Throttle bars)
+    // ========================================================================
+    lv_obj_t* bars_row = lv_obj_create(content);
+    lv_obj_set_size(bars_row, 780, 80);
+    lv_obj_align(bars_row, LV_ALIGN_TOP_MID, 0, 185);
+    lv_obj_set_style_bg_opa(bars_row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(bars_row, 0, 0);
+    lv_obj_set_style_pad_all(bars_row, 0, 0);
+    lv_obj_clear_flag(bars_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(bars_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bars_row, LV_FLEX_ALIGN_SPACE_EVENLY, 
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    
+    // Battery container
+    g_dashboard.battery_container = lv_obj_create(bars_row);
+    lv_obj_set_size(g_dashboard.battery_container, 370, 70);
+    lv_obj_add_style(g_dashboard.battery_container, &style_card, LV_STATE_DEFAULT);
+    lv_obj_clear_flag(g_dashboard.battery_container, LV_OBJ_FLAG_SCROLLABLE);
+    
+    g_dashboard.battery_label = lv_label_create(g_dashboard.battery_container);
+    lv_label_set_text(g_dashboard.battery_label, "BATTERY");
+    lv_obj_add_style(g_dashboard.battery_label, &style_label_title, LV_STATE_DEFAULT);
+    lv_obj_align(g_dashboard.battery_label, LV_ALIGN_TOP_LEFT, 0, 0);
+    
+    g_dashboard.battery_bar = lv_bar_create(g_dashboard.battery_container);
+    lv_obj_set_size(g_dashboard.battery_bar, 200, 16);
+    lv_obj_align(g_dashboard.battery_bar, LV_ALIGN_TOP_RIGHT, 0, 2);
+    lv_obj_add_style(g_dashboard.battery_bar, &style_bar, LV_PART_MAIN);
+    lv_obj_add_style(g_dashboard.battery_bar, &style_bar_indicator, LV_PART_INDICATOR);
+    lv_bar_set_range(g_dashboard.battery_bar, 0, 100);
+    lv_bar_set_value(g_dashboard.battery_bar, 0, LV_ANIM_OFF);
+    
+    g_dashboard.battery_detail = lv_label_create(g_dashboard.battery_container);
+    lv_label_set_text(g_dashboard.battery_detail, "--% | --S @ --V");
+    lv_obj_add_style(g_dashboard.battery_detail, &style_label_value_small, LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(g_dashboard.battery_detail, UI_COLOR_LV_GREEN, 0);
+    lv_obj_align(g_dashboard.battery_detail, LV_ALIGN_BOTTOM_MID, 0, 0);
+    
+    // Throttle container
+    g_dashboard.throttle_container = lv_obj_create(bars_row);
+    lv_obj_set_size(g_dashboard.throttle_container, 370, 70);
+    lv_obj_add_style(g_dashboard.throttle_container, &style_card, LV_STATE_DEFAULT);
+    lv_obj_clear_flag(g_dashboard.throttle_container, LV_OBJ_FLAG_SCROLLABLE);
+    
+    g_dashboard.throttle_label = lv_label_create(g_dashboard.throttle_container);
+    lv_label_set_text(g_dashboard.throttle_label, "THROTTLE");
+    lv_obj_add_style(g_dashboard.throttle_label, &style_label_title, LV_STATE_DEFAULT);
+    lv_obj_align(g_dashboard.throttle_label, LV_ALIGN_TOP_LEFT, 0, 0);
+    
+    g_dashboard.throttle_bar = lv_bar_create(g_dashboard.throttle_container);
+    lv_obj_set_size(g_dashboard.throttle_bar, 200, 16);
+    lv_obj_align(g_dashboard.throttle_bar, LV_ALIGN_TOP_RIGHT, 0, 2);
+    lv_obj_add_style(g_dashboard.throttle_bar, &style_bar, LV_PART_MAIN);
+    lv_obj_add_style(g_dashboard.throttle_bar, &style_bar_indicator, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(g_dashboard.throttle_bar, UI_COLOR_LV_CYAN, LV_PART_INDICATOR);
+    lv_bar_set_range(g_dashboard.throttle_bar, 0, 100);
+    lv_bar_set_value(g_dashboard.throttle_bar, 0, LV_ANIM_OFF);
+    
+    g_dashboard.throttle_detail = lv_label_create(g_dashboard.throttle_container);
+    lv_label_set_text(g_dashboard.throttle_detail, "PPM: --%");
+    lv_obj_add_style(g_dashboard.throttle_detail, &style_label_value_small, LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(g_dashboard.throttle_detail, UI_COLOR_LV_CYAN, 0);
+    lv_obj_align(g_dashboard.throttle_detail, LV_ALIGN_BOTTOM_MID, 0, 0);
+    
+    // ========================================================================
+    // Bottom Metrics Row (ERPM, FET Temp, Motor Temp, mAh)
+    // ========================================================================
+    lv_obj_t* metrics_row = lv_obj_create(content);
+    lv_obj_set_size(metrics_row, 780, 110);
+    lv_obj_align(metrics_row, LV_ALIGN_TOP_MID, 0, 270);
+    lv_obj_set_style_bg_opa(metrics_row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(metrics_row, 0, 0);
+    lv_obj_set_style_pad_all(metrics_row, 0, 0);
+    lv_obj_clear_flag(metrics_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(metrics_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(metrics_row, LV_FLEX_ALIGN_SPACE_EVENLY, 
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    
+    // ERPM card
+    g_dashboard.erpm_card = ui_create_metric_card(metrics_row, "ERPM", "rpm",
+                                                   UI_COLOR_LV_TEXT_PRIMARY, false, 
+                                                   180, 100);
+    
+    // FET Temperature card
+    g_dashboard.fet_temp_card = ui_create_metric_card(metrics_row, "FET TEMP", "°C",
+                                                       UI_COLOR_LV_YELLOW, false, 
+                                                       180, 100);
+    
+    // Motor Temperature card
+    g_dashboard.motor_temp_card = ui_create_metric_card(metrics_row, "MTR TEMP", "°C",
+                                                         UI_COLOR_LV_YELLOW, false, 
+                                                         180, 100);
+    
+    // mAh consumed card
+    g_dashboard.mah_card = ui_create_metric_card(metrics_row, "CONSUMED", "mAh",
+                                                  UI_COLOR_LV_TEXT_SECONDARY, false, 
+                                                  180, 100);
+    
+    // ========================================================================
+    // Bottom Button Bar
+    // ========================================================================
+    g_dashboard.button_bar = lv_obj_create(g_dashboard.screen);
+    lv_obj_set_size(g_dashboard.button_bar, 800, 50);
+    lv_obj_align(g_dashboard.button_bar, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_add_style(g_dashboard.button_bar, &style_header, LV_STATE_DEFAULT);
+    lv_obj_clear_flag(g_dashboard.button_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(g_dashboard.button_bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(g_dashboard.button_bar, LV_FLEX_ALIGN_SPACE_BETWEEN, 
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    
+    // Menu button
+    g_dashboard.menu_btn = lv_btn_create(g_dashboard.button_bar);
+    lv_obj_set_size(g_dashboard.menu_btn, 120, 36);
+    lv_obj_add_style(g_dashboard.menu_btn, &style_btn_secondary, LV_STATE_DEFAULT);
+    lv_obj_add_style(g_dashboard.menu_btn, &style_btn_pressed, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(g_dashboard.menu_btn, menu_btn_event_cb, LV_EVENT_CLICKED, NULL);
+    
+    lv_obj_t* menu_label = lv_label_create(g_dashboard.menu_btn);
+    lv_label_set_text(menu_label, "Menu");
+    lv_obj_center(menu_label);
+    
+    // Disconnect button
+    g_dashboard.disconnect_btn = lv_btn_create(g_dashboard.button_bar);
+    lv_obj_set_size(g_dashboard.disconnect_btn, 140, 36);
+    lv_obj_add_style(g_dashboard.disconnect_btn, &style_btn_danger, LV_STATE_DEFAULT);
+    lv_obj_add_style(g_dashboard.disconnect_btn, &style_btn_pressed, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(g_dashboard.disconnect_btn, disconnect_btn_event_cb, LV_EVENT_CLICKED, NULL);
+    
+    lv_obj_t* disconnect_label = lv_label_create(g_dashboard.disconnect_btn);
+    lv_label_set_text(disconnect_label, "Disconnect");
+    lv_obj_center(disconnect_label);
+    
+    // Settings button
+    g_dashboard.settings_btn = lv_btn_create(g_dashboard.button_bar);
+    lv_obj_set_size(g_dashboard.settings_btn, 120, 36);
+    lv_obj_add_style(g_dashboard.settings_btn, &style_btn_secondary, LV_STATE_DEFAULT);
+    lv_obj_add_style(g_dashboard.settings_btn, &style_btn_pressed, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(g_dashboard.settings_btn, settings_btn_event_cb, LV_EVENT_CLICKED, NULL);
+    
+    lv_obj_t* settings_label = lv_label_create(g_dashboard.settings_btn);
+    lv_label_set_text(settings_label, "Settings");
+    lv_obj_center(settings_label);
+    
+    // ========================================================================
+    // Fault Banner (initially hidden)
+    // ========================================================================
+    g_dashboard.fault_banner = lv_obj_create(g_dashboard.screen);
+    lv_obj_set_size(g_dashboard.fault_banner, 600, 40);
+    lv_obj_align(g_dashboard.fault_banner, LV_ALIGN_TOP_MID, 0, 35);
+    lv_obj_set_style_bg_color(g_dashboard.fault_banner, UI_COLOR_LV_RED, 0);
+    lv_obj_set_style_bg_opa(g_dashboard.fault_banner, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(g_dashboard.fault_banner, 8, 0);
+    lv_obj_clear_flag(g_dashboard.fault_banner, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_dashboard.fault_banner, LV_OBJ_FLAG_HIDDEN);
+    
+    g_dashboard.fault_label = lv_label_create(g_dashboard.fault_banner);
+    lv_label_set_text(g_dashboard.fault_label, "FAULT: None");
+    lv_obj_set_style_text_color(g_dashboard.fault_label, UI_COLOR_LV_TEXT_PRIMARY, 0);
+    lv_obj_set_style_text_font(g_dashboard.fault_label, &lv_font_montserrat_18, 0);
+    lv_obj_center(g_dashboard.fault_label);
+}
+
+// ============================================================================
+// Dashboard Update
+// ============================================================================
+
+void ui_dashboard_update(const VescTelemetry* telemetry) {
+    if (!telemetry) return;
+    
+    char buf[32];
+    
+    // ========================================================================
+    // Update Voltage
+    // ========================================================================
+    snprintf(buf, sizeof(buf), "%.1f", telemetry->voltage);
+    ui_update_metric_card(&g_dashboard.voltage_card, buf, 
+                          (int)telemetry->voltage, 60);  // Max 60V
+    
+    // Update voltage color based on cell voltage
+    lv_color_t voltColor = ui_get_voltage_color(telemetry->voltage, telemetry->cellCount);
+    lv_obj_set_style_text_color(g_dashboard.voltage_card.value, voltColor, 0);
+    if (g_dashboard.voltage_card.arc) {
+        lv_obj_set_style_arc_color(g_dashboard.voltage_card.arc, voltColor, LV_PART_INDICATOR);
+    }
+    
+    // ========================================================================
+    // Update Current
+    // ========================================================================
+    snprintf(buf, sizeof(buf), "%.1f", telemetry->currentIn);
+    float absCurrent = (telemetry->currentIn < 0) ? -telemetry->currentIn : telemetry->currentIn;
+    ui_update_metric_card(&g_dashboard.current_card, buf, 
+                          (int)absCurrent, 100);  // Max 100A
+    
+    // Update current color
+    lv_color_t currColor = ui_get_current_color(telemetry->currentIn, 100.0f);
+    lv_obj_set_style_text_color(g_dashboard.current_card.value, currColor, 0);
+    if (g_dashboard.current_card.arc) {
+        lv_obj_set_style_arc_color(g_dashboard.current_card.arc, currColor, LV_PART_INDICATOR);
+    }
+    
+    // ========================================================================
+    // Update Power
+    // ========================================================================
+    float power = telemetry->voltage * telemetry->currentIn;
+    float absPower = (power < 0) ? -power : power;
+    
+    if (absPower >= 1000) {
+        snprintf(buf, sizeof(buf), "%.1fk", absPower / 1000.0f);
+    } else {
+        snprintf(buf, sizeof(buf), "%.0f", absPower);
+    }
+    ui_update_metric_card(&g_dashboard.power_card, buf, 
+                          (int)(absPower / 50), 100);  // Scale: 5000W = 100
+    
+    // ========================================================================
+    // Update Battery Bar
+    // ========================================================================
+    lv_bar_set_value(g_dashboard.battery_bar, telemetry->batteryPercent, LV_ANIM_ON);
+    
+    // Update bar color based on percentage
+    if (telemetry->batteryPercent < 20) {
+        lv_obj_set_style_bg_color(g_dashboard.battery_bar, UI_COLOR_LV_RED, LV_PART_INDICATOR);
+    } else if (telemetry->batteryPercent < 40) {
+        lv_obj_set_style_bg_color(g_dashboard.battery_bar, UI_COLOR_LV_YELLOW, LV_PART_INDICATOR);
+    } else {
+        lv_obj_set_style_bg_color(g_dashboard.battery_bar, UI_COLOR_LV_GREEN, LV_PART_INDICATOR);
+    }
+    
+    snprintf(buf, sizeof(buf), "%d%% | %dS @ %.2fV", 
+             telemetry->batteryPercent, 
+             telemetry->cellCount,
+             telemetry->cellVoltage);
+    lv_label_set_text(g_dashboard.battery_detail, buf);
+    
+    // ========================================================================
+    // Update Throttle Bar
+    // ========================================================================
+    int throttlePercent = 0;
+    if (telemetry->ppmValid) {
+        // PPM ranges from -1.0 to 1.0, convert to 0-100%
+        throttlePercent = (int)((telemetry->ppmValue + 1.0f) * 50.0f);
+    } else if (telemetry->adcValid) {
+        throttlePercent = (int)(telemetry->adcValue * 100.0f);
+    }
+    
+    // Clamp value
+    if (throttlePercent < 0) throttlePercent = 0;
+    if (throttlePercent > 100) throttlePercent = 100;
+    
+    lv_bar_set_value(g_dashboard.throttle_bar, throttlePercent, LV_ANIM_ON);
+    
+    if (telemetry->ppmValid) {
+        snprintf(buf, sizeof(buf), "PPM: %d%%", throttlePercent);
+    } else if (telemetry->adcValid) {
+        snprintf(buf, sizeof(buf), "ADC: %d%%", throttlePercent);
+    } else {
+        snprintf(buf, sizeof(buf), "No Input");
+    }
+    lv_label_set_text(g_dashboard.throttle_detail, buf);
+    
+    // ========================================================================
+    // Update ERPM
+    // ========================================================================
+    int32_t erpm = (telemetry->rpm < 0) ? -telemetry->rpm : telemetry->rpm;
+    if (erpm >= 1000) {
+        snprintf(buf, sizeof(buf), "%dk", (int)(erpm / 1000));
+    } else {
+        snprintf(buf, sizeof(buf), "%d", (int)erpm);
+    }
+    lv_label_set_text(g_dashboard.erpm_card.value, buf);
+    
+    // ========================================================================
+    // Update FET Temperature
+    // ========================================================================
+    snprintf(buf, sizeof(buf), "%.0f", telemetry->tempFet);
+    lv_label_set_text(g_dashboard.fet_temp_card.value, buf);
+    
+    // Update color based on temperature
+    lv_color_t fetColor = ui_get_temp_color(telemetry->tempFet, FET_TEMP_WARNING_C, FET_TEMP_CRITICAL_C);
+    lv_obj_set_style_text_color(g_dashboard.fet_temp_card.value, fetColor, 0);
+    
+    // ========================================================================
+    // Update Motor Temperature
+    // ========================================================================
+    snprintf(buf, sizeof(buf), "%.0f", telemetry->tempMotor);
+    lv_label_set_text(g_dashboard.motor_temp_card.value, buf);
+    
+    // Update color
+    lv_color_t motorColor = ui_get_temp_color(telemetry->tempMotor, MOTOR_TEMP_WARNING_C, 120.0f);
+    lv_obj_set_style_text_color(g_dashboard.motor_temp_card.value, motorColor, 0);
+    
+    // ========================================================================
+    // Update mAh Consumed
+    // ========================================================================
+    int mah = (int)(telemetry->ampHours * 1000.0f);
+    snprintf(buf, sizeof(buf), "%d", mah);
+    lv_label_set_text(g_dashboard.mah_card.value, buf);
+    
+    // ========================================================================
+    // Update Uptime
+    // ========================================================================
+    unsigned long uptime = millis() / 1000;
+    int hours = uptime / 3600;
+    int mins = (uptime % 3600) / 60;
+    int secs = uptime % 60;
+    snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hours, mins, secs);
+    lv_label_set_text(g_dashboard.time_label, buf);
+    
+    // ========================================================================
+    // Handle Fault Display
+    // ========================================================================
+    if (telemetry->faultCode != 0) {
+        ui_dashboard_show_fault(VescProtocol::faultCodeToString(telemetry->faultCode));
+    } else {
+        ui_dashboard_hide_fault();
+    }
+}
+
+// ============================================================================
+// Status Bar Updates
+// ============================================================================
+
+void ui_dashboard_set_wifi_status(const char* ip, bool isAP) {
+    char buf[48];
+    if (isAP) {
+        snprintf(buf, sizeof(buf), "AP: %s", ip);
+    } else {
+        snprintf(buf, sizeof(buf), "WiFi: %s", ip);
+    }
+    lv_label_set_text(g_dashboard.wifi_label, buf);
+}
+
+void ui_dashboard_set_ble_status(const char* deviceName, bool connected) {
+    char buf[48];
+    if (connected && deviceName) {
+        snprintf(buf, sizeof(buf), "BLE: %s", deviceName);
+        lv_obj_set_style_text_color(g_dashboard.ble_label, UI_COLOR_LV_GREEN, 0);
+    } else {
+        snprintf(buf, sizeof(buf), "BLE: Disconnected");
+        lv_obj_set_style_text_color(g_dashboard.ble_label, UI_COLOR_LV_RED, 0);
+    }
+    lv_label_set_text(g_dashboard.ble_label, buf);
+}
+
+// ============================================================================
+// Fault Banner
+// ============================================================================
+
+void ui_dashboard_show_fault(const char* faultText) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "FAULT: %s", faultText);
+    lv_label_set_text(g_dashboard.fault_label, buf);
+    lv_obj_clear_flag(g_dashboard.fault_banner, LV_OBJ_FLAG_HIDDEN);
+    ui_apply_warning_anim(g_dashboard.fault_banner);
+}
+
+void ui_dashboard_hide_fault(void) {
+    lv_obj_add_flag(g_dashboard.fault_banner, LV_OBJ_FLAG_HIDDEN);
+    ui_remove_warning_anim(g_dashboard.fault_banner);
+}
+
+// ============================================================================
+// Screen Access
+// ============================================================================
+
+lv_obj_t* ui_dashboard_get_screen(void) {
+    return g_dashboard.screen;
+}
+
+// ============================================================================
+// Callback Registration
+// ============================================================================
+
+void ui_dashboard_set_menu_callback(ui_dashboard_btn_cb_t cb) {
+    g_menu_cb = cb;
+}
+
+void ui_dashboard_set_disconnect_callback(ui_dashboard_btn_cb_t cb) {
+    g_disconnect_cb = cb;
+}
+
+void ui_dashboard_set_settings_callback(ui_dashboard_btn_cb_t cb) {
+    g_settings_cb = cb;
+}

@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VESC Dashboard</title>
+    <link rel="stylesheet" href="/lib/uplot.min.css">
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+    <!-- Header -->
+    <header class="header">
+        <div class="header-left">
+            <h1 class="logo">VESC Dashboard</h1>
+        </div>
+        <div class="header-center">
+            <nav class="tabs">
+                <button class="tab active" data-tab="dashboard">Dashboard</button>
+                <button class="tab" data-tab="config">Configuration</button>
+            </nav>
+        </div>
+        <div class="header-right">
+            <div class="connection-status">
+                <span class="status-dot" id="statusDot"></span>
+                <span class="status-text" id="statusText">Connecting...</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Dashboard Tab -->
+    <main class="tab-content active" id="tab-dashboard">
+        <!-- Primary Metrics Row -->
+        <section class="metrics-primary">
+            <div class="metric-card large">
+                <div class="metric-label">Battery</div>
+                <div class="metric-value" id="batteryPercent">--</div>
+                <div class="metric-unit">%</div>
+                <div class="battery-bar">
+                    <div class="battery-fill" id="batteryFill"></div>
+                </div>
+                <div class="metric-sub" id="cellInfo">-- cells @ --V/cell</div>
+            </div>
+            
+            <div class="metric-card large">
+                <div class="metric-label">Voltage</div>
+                <div class="metric-value accent-green" id="voltage">--</div>
+                <div class="metric-unit">V</div>
+            </div>
+            
+            <div class="metric-card large">
+                <div class="metric-label">Current</div>
+                <div class="metric-value accent-cyan" id="currentIn">--</div>
+                <div class="metric-unit">A</div>
+                <div class="metric-sub">Peak: <span id="peakCurrent">--</span>A</div>
+            </div>
+            
+            <div class="metric-card large">
+                <div class="metric-label">Power</div>
+                <div class="metric-value accent-yellow" id="power">--</div>
+                <div class="metric-unit">W</div>
+            </div>
+        </section>
+
+        <!-- Secondary Metrics Row -->
+        <section class="metrics-secondary">
+            <div class="metric-card">
+                <div class="metric-label">ERPM</div>
+                <div class="metric-value" id="rpm">--</div>
+            </div>
+            
+            <div class="metric-card">
+                <div class="metric-label" id="inputLabel">Input</div>
+                <div class="metric-value" id="inputValue">--</div>
+                <div class="metric-unit">%</div>
+                <div class="input-bar-container">
+                    <div class="input-bar">
+                        <div class="input-bar-center"></div>
+                        <div class="input-bar-fill" id="inputBarFill"></div>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="metric-card">
+                <div class="metric-label">Duty</div>
+                <div class="metric-value" id="duty">--</div>
+                <div class="metric-unit">%</div>
+            </div>
+            
+            <div class="metric-card">
+                <div class="metric-label">mAh Used</div>
+                <div class="metric-value" id="mahUsed">--</div>
+            </div>
+            
+            <div class="metric-card">
+                <div class="metric-label">Wh Used</div>
+                <div class="metric-value" id="whUsed">--</div>
+            </div>
+            
+            <div class="metric-card">
+                <div class="metric-label">FET Temp</div>
+                <div class="metric-value" id="tempFet">--</div>
+                <div class="metric-unit">°F</div>
+            </div>
+            
+            <div class="metric-card">
+                <div class="metric-label">Motor Temp</div>
+                <div class="metric-value" id="tempMotor">--</div>
+                <div class="metric-unit">°F</div>
+            </div>
+        </section>
+
+        <!-- Warning Banner -->
+        <div class="warning-banner" id="warningBanner">
+            <span class="warning-icon">⚠</span>
+            <span class="warning-text" id="warningText"></span>
+        </div>
+
+        <!-- Charts Section -->
+        <section class="charts-section">
+            <div class="charts-header">
+                <h2>Real-Time Charts</h2>
+                <div class="chart-controls">
+                    <select id="chartWindow" class="select-input">
+                        <option value="30">30 seconds</option>
+                        <option value="60" selected>1 minute</option>
+                        <option value="300">5 minutes</option>
+                    </select>
+                    <button class="btn btn-secondary" id="pauseCharts">
+                        <span id="pauseIcon">⏸</span> Pause
+                    </button>
+                    <button class="btn btn-secondary" id="exportData">Export CSV</button>
+                </div>
+            </div>
+            
+            <div class="charts-grid">
+                <div class="chart-container">
+                    <div class="chart-title">ERPM</div>
+                    <div class="chart" id="chartErpm"></div>
+                </div>
+                
+                <div class="chart-container">
+                    <div class="chart-title">Current (A)</div>
+                    <div class="chart" id="chartCurrent"></div>
+                </div>
+                
+                <div class="chart-container">
+                    <div class="chart-title">Voltage (V)</div>
+                    <div class="chart" id="chartVoltage"></div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Configuration Tab -->
+    <main class="tab-content" id="tab-config">
+        <div class="config-header">
+            <h2>VESC Configuration</h2>
+            <div class="config-actions">
+                <button class="btn btn-secondary" id="readMotorConfig">Read Motor Config</button>
+                <button class="btn btn-secondary" id="readAppConfig">Read App Config</button>
+            </div>
+        </div>
+
+        <div class="config-notice" id="configNotice">
+            <span class="notice-icon">ℹ</span>
+            <span>Connect to a VESC and click "Read Motor Config" to load current settings.</span>
+        </div>
+
+        <div class="config-sections">
+            <!-- Motor Configuration -->
+            <section class="config-section">
+                <h3 class="section-title">Motor Configuration</h3>
+                
+                <div class="config-group">
+                    <h4 class="group-title">Current Limits</h4>
+                    <div class="config-grid">
+                        <div class="config-field">
+                            <label for="l_current_max">Motor Max (A)</label>
+                            <input type="number" id="l_current_max" step="0.1" min="0" max="500">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_current_min">Motor Min (A)</label>
+                            <input type="number" id="l_current_min" step="0.1" min="-500" max="0">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_in_current_max">Battery Max (A)</label>
+                            <input type="number" id="l_in_current_max" step="0.1" min="0" max="500">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_in_current_min">Battery Min (A)</label>
+                            <input type="number" id="l_in_current_min" step="0.1" min="-500" max="0">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_abs_current_max">Absolute Max (A)</label>
+                            <input type="number" id="l_abs_current_max" step="0.1" min="0" max="1000">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="config-group">
+                    <h4 class="group-title">Voltage Limits</h4>
+                    <div class="config-grid">
+                        <div class="config-field">
+                            <label for="l_max_vin">Max Input (V)</label>
+                            <input type="number" id="l_max_vin" step="0.1" min="0" max="100">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_min_vin">Min Input (V)</label>
+                            <input type="number" id="l_min_vin" step="0.1" min="0" max="100">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_battery_cut_start">Cutoff Start (V)</label>
+                            <input type="number" id="l_battery_cut_start" step="0.1" min="0" max="100">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_battery_cut_end">Cutoff End (V)</label>
+                            <input type="number" id="l_battery_cut_end" step="0.1" min="0" max="100">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="config-group">
+                    <h4 class="group-title">ERPM Limits</h4>
+                    <div class="config-grid">
+                        <div class="config-field">
+                            <label for="l_max_erpm">Max ERPM</label>
+                            <input type="number" id="l_max_erpm" step="1000" min="0" max="500000">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_min_erpm">Min ERPM</label>
+                            <input type="number" id="l_min_erpm" step="1000" min="-500000" max="0">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="config-group">
+                    <h4 class="group-title">Temperature Limits (°C)</h4>
+                    <div class="config-grid">
+                        <div class="config-field">
+                            <label for="l_temp_fet_start">FET Throttle Start</label>
+                            <input type="number" id="l_temp_fet_start" step="1" min="0" max="150">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_temp_fet_end">FET Throttle End</label>
+                            <input type="number" id="l_temp_fet_end" step="1" min="0" max="150">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_temp_motor_start">Motor Throttle Start</label>
+                            <input type="number" id="l_temp_motor_start" step="1" min="0" max="200">
+                        </div>
+                        <div class="config-field">
+                            <label for="l_temp_motor_end">Motor Throttle End</label>
+                            <input type="number" id="l_temp_motor_end" step="1" min="0" max="200">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="config-group">
+                    <h4 class="group-title">Motor Parameters</h4>
+                    <div class="config-grid">
+                        <div class="config-field">
+                            <label for="motor_poles">Motor Poles</label>
+                            <input type="number" id="motor_poles" step="2" min="2" max="100">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="config-group">
+                    <h4 class="group-title">FOC Parameters</h4>
+                    <div class="config-grid">
+                        <div class="config-field">
+                            <label for="foc_motor_r">Motor R (Ω)</label>
+                            <input type="number" id="foc_motor_r" step="0.0001" min="0">
+                        </div>
+                        <div class="config-field">
+                            <label for="foc_motor_l">Motor L (H)</label>
+                            <input type="number" id="foc_motor_l" step="0.000001" min="0">
+                        </div>
+                        <div class="config-field">
+                            <label for="foc_motor_flux_linkage">Flux Linkage (Wb)</label>
+                            <input type="number" id="foc_motor_flux_linkage" step="0.0001" min="0">
+                        </div>
+                        <div class="config-field">
+                            <label for="foc_current_kp">Current Kp</label>
+                            <input type="number" id="foc_current_kp" step="0.001" min="0">
+                        </div>
+                        <div class="config-field">
+                            <label for="foc_current_ki">Current Ki</label>
+                            <input type="number" id="foc_current_ki" step="1" min="0">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="config-actions-bottom">
+                    <button class="btn btn-primary" id="writeMotorConfig">Write Motor Config</button>
+                </div>
+            </section>
+
+            <!-- App Configuration -->
+            <section class="config-section">
+                <h3 class="section-title">App Configuration</h3>
+                
+                <div class="config-group">
+                    <h4 class="group-title">ADC Throttle Settings</h4>
+                    <div class="config-grid">
+                        <div class="config-field">
+                            <label for="app_adc_ctrl_type">Control Type</label>
+                            <select id="app_adc_ctrl_type" class="select-input">
+                                <option value="0">Current</option>
+                                <option value="1">Current (Rev Brake)</option>
+                                <option value="2">Current (Rev Button)</option>
+                                <option value="3">Duty Cycle</option>
+                                <option value="4">PID Speed</option>
+                            </select>
+                        </div>
+                        <div class="config-field">
+                            <label for="app_adc_hyst">Hysteresis</label>
+                            <input type="number" id="app_adc_hyst" step="0.01" min="0" max="1">
+                        </div>
+                        <div class="config-field">
+                            <label for="app_adc_voltage_start">Voltage Start (V)</label>
+                            <input type="number" id="app_adc_voltage_start" step="0.01" min="0" max="5">
+                        </div>
+                        <div class="config-field">
+                            <label for="app_adc_voltage_end">Voltage End (V)</label>
+                            <input type="number" id="app_adc_voltage_end" step="0.01" min="0" max="5">
+                        </div>
+                        <div class="config-field">
+                            <label for="app_adc_voltage_center">Voltage Center (V)</label>
+                            <input type="number" id="app_adc_voltage_center" step="0.01" min="0" max="5">
+                        </div>
+                        <div class="config-field checkbox-field">
+                            <label>
+                                <input type="checkbox" id="app_adc_voltage_inverted">
+                                <span>Invert Throttle</span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="config-group">
+                    <h4 class="group-title">PPM Settings</h4>
+                    <div class="config-grid">
+                        <div class="config-field">
+                            <label for="app_ppm_ctrl_type">Control Type</label>
+                            <select id="app_ppm_ctrl_type" class="select-input">
+                                <option value="0">Current</option>
+                                <option value="1">Current (No Rev)</option>
+                                <option value="2">Current (No Rev Brake)</option>
+                                <option value="3">Duty Cycle</option>
+                                <option value="4">PID Speed</option>
+                            </select>
+                        </div>
+                        <div class="config-field">
+                            <label for="app_ppm_hyst">Hysteresis</label>
+                            <input type="number" id="app_ppm_hyst" step="0.01" min="0" max="1">
+                        </div>
+                        <div class="config-field">
+                            <label for="app_ppm_pulse_start">Pulse Start (ms)</label>
+                            <input type="number" id="app_ppm_pulse_start" step="0.01" min="0.5" max="3">
+                        </div>
+                        <div class="config-field">
+                            <label for="app_ppm_pulse_end">Pulse End (ms)</label>
+                            <input type="number" id="app_ppm_pulse_end" step="0.01" min="0.5" max="3">
+                        </div>
+                        <div class="config-field">
+                            <label for="app_ppm_pulse_center">Pulse Center (ms)</label>
+                            <input type="number" id="app_ppm_pulse_center" step="0.01" min="0.5" max="3">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="config-group">
+                    <h4 class="group-title">Timeout Settings</h4>
+                    <div class="config-grid">
+                        <div class="config-field">
+                            <label for="timeout_msec">Timeout (ms)</label>
+                            <input type="number" id="timeout_msec" step="100" min="0" max="60000">
+                        </div>
+                        <div class="config-field">
+                            <label for="timeout_brake_current">Brake Current (A)</label>
+                            <input type="number" id="timeout_brake_current" step="0.1" min="0" max="100">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="config-actions-bottom">
+                    <button class="btn btn-primary" id="writeAppConfig">Write App Config</button>
+                </div>
+            </section>
+        </div>
+
+        <!-- VESC Actions -->
+        <section class="config-section">
+            <h3 class="section-title">VESC Actions</h3>
+            <div class="vesc-actions">
+                <button class="btn btn-danger" id="rebootVesc">Reboot VESC</button>
+            </div>
+        </section>
+    </main>
+
+    <!-- Confirmation Modal -->
+    <div class="modal" id="confirmModal">
+        <div class="modal-content">
+            <h3 class="modal-title" id="modalTitle">Confirm Action</h3>
+            <p class="modal-message" id="modalMessage">Are you sure?</p>
+            <div class="modal-actions">
+                <button class="btn btn-secondary" id="modalCancel">Cancel</button>
+                <button class="btn btn-primary" id="modalConfirm">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div class="toast-container" id="toastContainer"></div>
+
+    <!-- Scripts -->
+    <script src="/lib/uplot.min.js"></script>
+    <script src="/js/charts.js"></script>
+    <script src="/js/config.js"></script>
+    <script src="/js/app.js"></script>
+</body>
+</html>

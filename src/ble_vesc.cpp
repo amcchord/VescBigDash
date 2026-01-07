@@ -7,30 +7,39 @@ static const char* TAG = "BLE";
 static BLEVescManager* g_instance = nullptr;
 
 // ----------------------------------------------------------------------------
-// BLE Callbacks
+// NimBLE Client Callbacks
 // ----------------------------------------------------------------------------
 
-class VescClientCallbacks : public BLEClientCallbacks {
+class VescClientCallbacks : public NimBLEClientCallbacks {
 public:
-    void onConnect(BLEClient* pClient) override {
-        Serial.println("[BLE] Client connected callback");
+    void onConnect(NimBLEClient* pClient) override {
+        ESP_LOGI(TAG, "Client connected callback");
     }
     
-    void onDisconnect(BLEClient* pClient) override {
-        Serial.println("[BLE] Client disconnected callback");
+    void onDisconnect(NimBLEClient* pClient) override {
+        ESP_LOGI(TAG, "Client disconnected callback");
         if (g_instance) {
             g_instance->handleDisconnect();
         }
     }
+    
+    bool onConnParamsUpdateRequest(NimBLEClient* pClient, const ble_gap_upd_params* params) override {
+        // Accept the connection parameter update
+        return true;
+    }
 };
 
-class VescAdvertisedDeviceCallbacks : public BLEAdvertisedDeviceCallbacks {
+// ----------------------------------------------------------------------------
+// NimBLE Scan Callbacks
+// ----------------------------------------------------------------------------
+
+class VescScanCallbacks : public NimBLEAdvertisedDeviceCallbacks {
 public:
-    void onResult(BLEAdvertisedDevice advertisedDevice) override {
+    void onResult(NimBLEAdvertisedDevice* advertisedDevice) override {
         if (!g_instance) return;
         
-        if (advertisedDevice.haveName()) {
-            String deviceName = advertisedDevice.getName().c_str();
+        if (advertisedDevice->haveName()) {
+            String deviceName = advertisedDevice->getName().c_str();
             String nameUpper = deviceName;
             nameUpper.toUpperCase();
             
@@ -46,9 +55,10 @@ public:
             if (isVesc) {
                 BLEDeviceInfo device;
                 device.name = deviceName;
-                device.address = advertisedDevice.getAddress().toString().c_str();
-                device.rssi = advertisedDevice.getRSSI();
-                device.isRandom = (advertisedDevice.getAddressType() == BLE_ADDR_TYPE_RANDOM);
+                device.address = advertisedDevice->getAddress().toString().c_str();
+                device.rssi = advertisedDevice->getRSSI();
+                // NimBLE address type
+                device.isRandom = (advertisedDevice->getAddress().getType() != BLE_ADDR_PUBLIC);
                 
                 g_instance->addDiscoveredDevice(device);
             }
@@ -57,7 +67,7 @@ public:
 };
 
 // Static notification callback
-static void notifyCallbackStatic(BLERemoteCharacteristic* pChar, uint8_t* pData, 
+static void notifyCallbackStatic(NimBLERemoteCharacteristic* pChar, uint8_t* pData, 
                                   size_t length, bool isNotify) {
     if (g_instance) {
         g_instance->processReceivedData(pData, length);
@@ -91,7 +101,7 @@ BLEVescManager::~BLEVescManager() {
         if (pClient->isConnected()) {
             pClient->disconnect();
         }
-        delete pClient;
+        NimBLEDevice::deleteClient(pClient);
     }
     g_instance = nullptr;
 }
@@ -101,18 +111,21 @@ BLEVescManager::~BLEVescManager() {
 // ----------------------------------------------------------------------------
 
 void BLEVescManager::begin() {
-    Serial.println("[BLE] Initializing BLE...");
+    ESP_LOGI(TAG, "Initializing NimBLE...");
     
-    BLEDevice::init("VESC-Dashboard");
+    NimBLEDevice::init("VESC-Dashboard");
     
-    pBLEScan = BLEDevice::getScan();
-    pBLEScan->setAdvertisedDeviceCallbacks(new VescAdvertisedDeviceCallbacks());
+    // Set power level for better range
+    NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+    
+    pBLEScan = NimBLEDevice::getScan();
+    pBLEScan->setAdvertisedDeviceCallbacks(new VescScanCallbacks(), false);
     pBLEScan->setActiveScan(true);
     pBLEScan->setInterval(BLE_SCAN_INTERVAL);
     pBLEScan->setWindow(BLE_SCAN_WINDOW);
     
     state = BLE_STATE_IDLE;
-    Serial.println("[BLE] Initialized");
+    ESP_LOGI(TAG, "NimBLE initialized");
 }
 
 // ----------------------------------------------------------------------------
@@ -132,8 +145,23 @@ void BLEVescManager::addDiscoveredDevice(const BLEDeviceInfo& device) {
     
     if (!found) {
         discoveredDevices.push_back(device);
-        Serial.printf("[BLE] Found VESC: %s (%s) RSSI: %d\n",
-                     device.name.c_str(), device.address.c_str(), device.rssi);
+        ESP_LOGI(TAG, "Found VESC: %s (%s) RSSI: %d",
+                 device.name.c_str(), device.address.c_str(), device.rssi);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Scan Complete Handler
+// ----------------------------------------------------------------------------
+
+void BLEVescManager::handleScanComplete() {
+    if (state == BLE_STATE_SCANNING) {
+        state = BLE_STATE_SCAN_COMPLETE;
+        ESP_LOGI(TAG, "Scan complete. Found %d VESC devices.", discoveredDevices.size());
+        
+        if (callbacks) {
+            callbacks->onScanComplete(discoveredDevices);
+        }
     }
 }
 
@@ -156,21 +184,18 @@ void BLEVescManager::handleDisconnect() {
 // ----------------------------------------------------------------------------
 
 void BLEVescManager::startScan() {
-    Serial.println("[BLE] Starting scan...");
+    ESP_LOGI(TAG, "Starting scan...");
     
     discoveredDevices.clear();
     state = BLE_STATE_SCANNING;
     
     pBLEScan->clearResults();
-    pBLEScan->start(BLE_SCAN_TIME_SECONDS, false);
     
-    state = BLE_STATE_SCAN_COMPLETE;
+    // Blocking scan - simpler and more reliable
+    NimBLEScanResults results = pBLEScan->start(BLE_SCAN_TIME_SECONDS, false);
     
-    Serial.printf("[BLE] Scan complete. Found %d VESC devices.\n", discoveredDevices.size());
-    
-    if (callbacks) {
-        callbacks->onScanComplete(discoveredDevices);
-    }
+    // Scan complete
+    handleScanComplete();
 }
 
 void BLEVescManager::stopScan() {
@@ -194,7 +219,7 @@ const std::vector<BLEDeviceInfo>& BLEVescManager::getDiscoveredDevices() {
 
 bool BLEVescManager::connect(int deviceIndex) {
     if (deviceIndex < 0 || deviceIndex >= (int)discoveredDevices.size()) {
-        Serial.println("[BLE] Invalid device index");
+        ESP_LOGE(TAG, "Invalid device index");
         return false;
     }
     
@@ -211,147 +236,80 @@ bool BLEVescManager::connect(const String& address, bool isRandom) {
     
     state = BLE_STATE_CONNECTING;
     
-    // Clean up existing connection thoroughly
+    // Clean up existing client
     if (pClient) {
         ESP_LOGI(TAG, "Cleaning up previous connection...");
         if (pClient->isConnected()) {
             pClient->disconnect();
-            delay(500);  // Give BLE stack time to disconnect
+            delay(300);
         }
-        delete pClient;
+        NimBLEDevice::deleteClient(pClient);
         pClient = nullptr;
-        delay(500);  // Give BLE stack time to release resources
+        delay(200);
     }
     
     // Clear characteristic pointers
     pRemoteCharTX = nullptr;
     pRemoteCharRX = nullptr;
     
-    // Small delay to ensure BLE stack is ready
-    delay(100);
-    
     ESP_LOGI(TAG, "Free heap before createClient: %d", ESP.getFreeHeap());
     
     // Create new client
-    ESP_LOGI(TAG, "Creating BLE client...");
-    pClient = BLEDevice::createClient();
+    ESP_LOGI(TAG, "Creating NimBLE client...");
+    pClient = NimBLEDevice::createClient();
     if (!pClient) {
-        ESP_LOGE(TAG, "Failed to create BLE client (out of memory?)");
+        ESP_LOGE(TAG, "Failed to create NimBLE client");
         state = BLE_STATE_DISCONNECTED;
         return false;
     }
-    ESP_LOGI(TAG, "BLE client created successfully");
-    pClient->setClientCallbacks(new VescClientCallbacks());
     
-    // Try to connect with specified address type first
-    BLEAddress bleAddress(address.c_str());
-    esp_ble_addr_type_t addrType = isRandom ? BLE_ADDR_TYPE_RANDOM : BLE_ADDR_TYPE_PUBLIC;
+    pClient->setClientCallbacks(new VescClientCallbacks(), false);
     
-    ESP_LOGI(TAG, "Attempting connection with %s address type...", 
-             isRandom ? "RANDOM" : "PUBLIC");
+    // Set connection parameters for better reliability
+    pClient->setConnectionParams(12, 12, 0, 200);  // min, max interval, latency, timeout
+    pClient->setConnectTimeout(10);  // 10 second timeout
     
-    ESP_LOGI(TAG, "Calling pClient->connect()...");
+    ESP_LOGI(TAG, "NimBLE client created successfully");
     
-    bool connectResult = pClient->connect(bleAddress, addrType);
+    // Connect with address
+    NimBLEAddress bleAddress(address.c_str(), isRandom ? BLE_ADDR_RANDOM : BLE_ADDR_PUBLIC);
+    
+    ESP_LOGI(TAG, "Attempting connection...");
+    
+    bool connectResult = pClient->connect(bleAddress);
     
     ESP_LOGI(TAG, "pClient->connect() returned: %s", connectResult ? "true" : "false");
     
     if (!connectResult) {
-        // Try the other address type
-        addrType = isRandom ? BLE_ADDR_TYPE_PUBLIC : BLE_ADDR_TYPE_RANDOM;
-        ESP_LOGI(TAG, "First attempt failed, trying %s address type...",
-                 isRandom ? "PUBLIC" : "RANDOM");
-        
-        delay(500);  // Allow BLE stack to recover from failed attempt
-        
-        ESP_LOGI(TAG, "Calling pClient->connect() (second attempt)...");
-        
-        connectResult = pClient->connect(bleAddress, addrType);
-        
-        ESP_LOGI(TAG, "Second pClient->connect() returned: %s", connectResult ? "true" : "false");
-        
-        if (!connectResult) {
-            ESP_LOGE(TAG, "Connection failed");
-            ESP_LOGI(TAG, "Free heap after failure: %d", ESP.getFreeHeap());
-            state = BLE_STATE_DISCONNECTED;
-            delete pClient;
-            pClient = nullptr;
-            delay(500);  // Allow BLE stack to clean up
-            return false;
-        }
-    }
-    
-    ESP_LOGI(TAG, "Connected! Stabilizing...");
-    delay(1000);  // Initial stabilization
-    
-    // Set MTU - helps with service discovery on some devices
-    ESP_LOGI(TAG, "Setting MTU to 185...");
-    pClient->setMTU(185);
-    delay(500);
-    
-    ESP_LOGI(TAG, "MTU set, stabilizing further...");
-    delay(1000);  // Additional stabilization after MTU negotiation
-    
-    ESP_LOGI(TAG, "Stabilization complete, getting services...");
-    
-    // Check if still connected before service discovery
-    if (!pClient->isConnected()) {
-        ESP_LOGE(TAG, "Connection lost during stabilization!");
-        delete pClient;
-        pClient = nullptr;
-        delay(300);
+        ESP_LOGE(TAG, "Connection failed");
+        ESP_LOGI(TAG, "Free heap after failure: %d", ESP.getFreeHeap());
         state = BLE_STATE_DISCONNECTED;
-        return false;
-    }
-    ESP_LOGI(TAG, "Still connected, proceeding with service discovery...");
-    
-    // First, get all services (this forces service discovery)
-    ESP_LOGI(TAG, "Calling pClient->getServices() to discover all services...");
-    std::map<std::string, BLERemoteService*>* services = pClient->getServices();
-    
-    if (!services || services->empty()) {
-        ESP_LOGE(TAG, "No services discovered!");
-        pClient->disconnect();
-        delay(300);
-        delete pClient;
+        NimBLEDevice::deleteClient(pClient);
         pClient = nullptr;
-        delay(300);
-        state = BLE_STATE_DISCONNECTED;
         return false;
     }
     
-    ESP_LOGI(TAG, "Discovered %d services:", services->size());
-    for (auto& svc : *services) {
-        ESP_LOGI(TAG, "  Service: %s", svc.first.c_str());
-    }
+    ESP_LOGI(TAG, "Connected! Getting services...");
     
-    // Now look for the Nordic UART Service
+    // Get the Nordic UART Service
     ESP_LOGI(TAG, "Looking for NUS service: %s", NUS_SERVICE_UUID);
-    BLEUUID serviceUUID(NUS_SERVICE_UUID);
-    BLERemoteService* pService = nullptr;
+    NimBLERemoteService* pService = pClient->getService(NUS_SERVICE_UUID);
     
-    // Try to find by UUID string match
-    for (auto& svc : *services) {
-        if (svc.first == NUS_SERVICE_UUID) {
-            pService = svc.second;
-            ESP_LOGI(TAG, "Found NUS service by exact match");
-            break;
+    if (!pService) {
+        ESP_LOGE(TAG, "Nordic UART service not found!");
+        
+        // List available services for debugging
+        ESP_LOGI(TAG, "Available services:");
+        std::vector<NimBLERemoteService*>* services = pClient->getServices(true);
+        if (services) {
+            for (auto* svc : *services) {
+                ESP_LOGI(TAG, "  Service: %s", svc->getUUID().toString().c_str());
+            }
         }
-    }
-    
-    // If not found by string, try getService as fallback
-    if (!pService) {
-        ESP_LOGI(TAG, "Trying getService() as fallback...");
-        pService = pClient->getService(serviceUUID);
-    }
-    
-    if (!pService) {
-        ESP_LOGE(TAG, "Nordic UART service not found in discovered services!");
+        
         pClient->disconnect();
-        delay(300);
-        delete pClient;
+        NimBLEDevice::deleteClient(pClient);
         pClient = nullptr;
-        delay(300);  // Allow BLE stack to clean up
         state = BLE_STATE_DISCONNECTED;
         return false;
     }
@@ -363,10 +321,8 @@ bool BLEVescManager::connect(const String& address, bool isRandom) {
     if (!setupCharacteristics(pService)) {
         ESP_LOGE(TAG, "Failed to setup characteristics");
         pClient->disconnect();
-        delay(300);
-        delete pClient;
+        NimBLEDevice::deleteClient(pClient);
         pClient = nullptr;
-        delay(300);  // Allow BLE stack to clean up
         state = BLE_STATE_DISCONNECTED;
         return false;
     }
@@ -399,20 +355,19 @@ bool BLEVescManager::connect(const String& address, bool isRandom) {
     
     // Send initial commands
     ESP_LOGI(TAG, "Sending initial commands...");
-    delay(500);
+    delay(200);
     sendAlive();
-    delay(300);
+    delay(100);
     sendGetValues();
     
     ESP_LOGI(TAG, "Initial commands sent, returning true");
     return true;
 }
 
-bool BLEVescManager::setupCharacteristics(BLERemoteService* pService) {
+bool BLEVescManager::setupCharacteristics(NimBLERemoteService* pService) {
     // Get TX characteristic (for receiving data from VESC)
     ESP_LOGI(TAG, "Getting TX characteristic...");
-    BLEUUID txUUID(NUS_TX_CHAR_UUID);
-    pRemoteCharTX = pService->getCharacteristic(txUUID);
+    pRemoteCharTX = pService->getCharacteristic(NUS_TX_CHAR_UUID);
     
     if (!pRemoteCharTX) {
         ESP_LOGE(TAG, "TX characteristic not found");
@@ -422,8 +377,7 @@ bool BLEVescManager::setupCharacteristics(BLERemoteService* pService) {
     
     // Get RX characteristic (for sending data to VESC)
     ESP_LOGI(TAG, "Getting RX characteristic...");
-    BLEUUID rxUUID(NUS_RX_CHAR_UUID);
-    pRemoteCharRX = pService->getCharacteristic(rxUUID);
+    pRemoteCharRX = pService->getCharacteristic(NUS_RX_CHAR_UUID);
     
     if (!pRemoteCharRX) {
         ESP_LOGE(TAG, "RX characteristic not found");
@@ -435,27 +389,19 @@ bool BLEVescManager::setupCharacteristics(BLERemoteService* pService) {
     
     // Register for notifications
     if (pRemoteCharTX->canNotify()) {
-        ESP_LOGI(TAG, "Registering for notifications...");
-        pRemoteCharTX->registerForNotify(notifyCallbackStatic);
-        
-        // Write to CCCD descriptor
-        ESP_LOGI(TAG, "Writing CCCD descriptor...");
-        BLERemoteDescriptor* pDescriptor = pRemoteCharTX->getDescriptor(BLEUUID((uint16_t)0x2902));
-        if (pDescriptor) {
-            uint8_t notifyValue[] = {0x01, 0x00};
-            pDescriptor->writeValue(notifyValue, 2, true);
-            ESP_LOGI(TAG, "CCCD descriptor written");
+        ESP_LOGI(TAG, "Subscribing to notifications...");
+        if (pRemoteCharTX->subscribe(true, notifyCallbackStatic)) {
+            ESP_LOGI(TAG, "Notifications enabled");
         } else {
-            ESP_LOGW(TAG, "CCCD descriptor not found, notifications may not work");
+            ESP_LOGE(TAG, "Failed to subscribe to notifications");
+            return false;
         }
-        
-        ESP_LOGI(TAG, "Notifications enabled");
     } else {
         ESP_LOGE(TAG, "TX characteristic cannot notify");
         return false;
     }
     
-    delay(500);  // Allow notification setup to complete
+    delay(200);  // Allow notification setup to complete
     ESP_LOGI(TAG, "setupCharacteristics complete");
     return true;
 }
@@ -486,7 +432,7 @@ bool BLEVescManager::attemptReconnect() {
     }
     
     if (reconnectAttempts >= VESC_MAX_RECONNECT_ATTEMPTS) {
-        Serial.println("[BLE] Max reconnect attempts reached");
+        ESP_LOGI(TAG, "Max reconnect attempts reached");
         state = BLE_STATE_IDLE;
         return false;
     }
@@ -499,7 +445,7 @@ bool BLEVescManager::attemptReconnect() {
     lastReconnectAttempt = now;
     reconnectAttempts++;
     
-    Serial.printf("[BLE] Reconnect attempt %d/%d\n", reconnectAttempts, VESC_MAX_RECONNECT_ATTEMPTS);
+    ESP_LOGI(TAG, "Reconnect attempt %d/%d", reconnectAttempts, VESC_MAX_RECONNECT_ATTEMPTS);
     
     state = BLE_STATE_RECONNECTING;
     
@@ -561,7 +507,7 @@ void BLEVescManager::sendPacket(const uint8_t* data, size_t length) {
         return;
     }
     
-    pRemoteCharRX->writeValue((uint8_t*)data, length);
+    pRemoteCharRX->writeValue(data, length, false);
 }
 
 // ----------------------------------------------------------------------------
@@ -632,7 +578,7 @@ void BLEVescManager::update() {
     // Check connection health
     if (state == BLE_STATE_CONNECTED) {
         if (pClient && !pClient->isConnected()) {
-            Serial.println("[BLE] Connection lost");
+            ESP_LOGI(TAG, "Connection lost");
             state = BLE_STATE_DISCONNECTED;
             if (callbacks) {
                 callbacks->onDisconnected();

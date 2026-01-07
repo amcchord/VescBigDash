@@ -2,11 +2,7 @@
 #define BLE_VESC_H
 
 #include <Arduino.h>
-#include <BLEDevice.h>
-#include <BLEUtils.h>
-#include <BLEScan.h>
-#include <BLEAdvertisedDevice.h>
-#include <BLEClient.h>
+#include <NimBLEDevice.h>
 #include <vector>
 #include "config.h"
 #include "vesc_protocol.h"
@@ -52,7 +48,7 @@ public:
 };
 
 // ----------------------------------------------------------------------------
-// BLE VESC Manager Class
+// BLE VESC Manager Class (NimBLE version)
 // ----------------------------------------------------------------------------
 
 class BLEVescManager {
@@ -110,6 +106,7 @@ public:
     void addDiscoveredDevice(const BLEDeviceInfo& device);
     void processReceivedData(uint8_t* data, size_t length);
     void handleDisconnect();
+    void handleScanComplete();
     
     // State (public for callbacks)
     BLEState state;
@@ -117,11 +114,11 @@ public:
     BLEVescCallbacks* callbacks;
     
 private:
-    // BLE components
-    BLEClient* pClient;
-    BLERemoteCharacteristic* pRemoteCharTX;
-    BLERemoteCharacteristic* pRemoteCharRX;
-    BLEScan* pBLEScan;
+    // NimBLE components
+    NimBLEClient* pClient;
+    NimBLERemoteCharacteristic* pRemoteCharTX;
+    NimBLERemoteCharacteristic* pRemoteCharRX;
+    NimBLEScan* pBLEScan;
     
     // State
     BLEDeviceInfo connectedDevice;
@@ -142,7 +139,7 @@ private:
     float peakCurrent;
     
     // Internal functions
-    bool setupCharacteristics(BLERemoteService* pService);
+    bool setupCharacteristics(NimBLERemoteService* pService);
 };
 
 #endif // BLE_VESC_H

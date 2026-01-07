@@ -67,6 +67,7 @@ void ui_styles_init(void) {
     lv_style_set_radius(&style_header, 0);
     lv_style_set_pad_hor(&style_header, 16);
     lv_style_set_pad_ver(&style_header, 8);
+    lv_style_set_border_width(&style_header, 0);
     
     // ------------------------------------------------------------------------
     // Status Bar Style
@@ -76,6 +77,7 @@ void ui_styles_init(void) {
     lv_style_set_bg_opa(&style_status_bar, LV_OPA_COVER);
     lv_style_set_pad_hor(&style_status_bar, 16);
     lv_style_set_pad_ver(&style_status_bar, 6);
+    lv_style_set_border_width(&style_status_bar, 0);
     
     // ------------------------------------------------------------------------
     // Label Styles
@@ -351,7 +353,7 @@ ui_metric_card_t ui_create_metric_card(lv_obj_t* parent, const char* title,
     card.card = lv_obj_create(parent);
     lv_obj_set_size(card.card, width, height);
     lv_obj_add_style(card.card, &style_card, LV_STATE_DEFAULT);
-    lv_obj_clear_flag(card.card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(card.card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     
     // Create title label
     card.title = lv_label_create(card.card);

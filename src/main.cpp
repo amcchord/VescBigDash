@@ -2,10 +2,10 @@
 // VESC Dashboard - ESP32-S3-Touch-LCD-4.3
 // Main Application
 // 
-// Core Architecture:
-//   Core 0: Web server task (offloaded network work)
-//   Core 1: LVGL display task + App task (BLE, WiFi init, state machine)
-//           Note: BLE requires Core 1 (same as Arduino loop) to work properly
+// Core Architecture (NimBLE):
+//   Core 0: App task (BLE via NimBLE, WiFi, state machine) + Web server task
+//   Core 1: LVGL display task ONLY (dedicated core for smooth rendering)
+//           NimBLE runs on Core 0, allowing LVGL to have exclusive Core 1 access
 // ============================================================================
 
 #include <Arduino.h>
@@ -39,9 +39,9 @@ using namespace esp_panel::drivers;
 // Task Configuration
 // ============================================================================
 
-#define APP_TASK_STACK_SIZE     (4 * 1024)  // Stack size for app task (reduced from 8KB)
-#define APP_TASK_PRIORITY       (3)         // Priority (lower than LVGL)
-#define APP_TASK_CORE           (1)         // Run on Core 1 (same as Arduino loop - BLE needs this!)
+#define APP_TASK_STACK_SIZE     (4 * 1024)  // Stack size for app task
+#define APP_TASK_PRIORITY       (3)         // Priority
+#define APP_TASK_CORE           (0)         // Run on Core 0 (NimBLE runs here too)
 #define APP_TASK_UPDATE_MS      (10)        // App task update interval
 
 // ============================================================================
@@ -657,7 +657,8 @@ void setup() {
         ui_screens_init();
         
         // Create LVGL timer for processing UI updates (runs in LVGL task context)
-        lv_timer_create(lvgl_ui_update_timer_cb, 20, nullptr);  // 50 Hz UI update rate
+        // 10 FPS (100ms) for dashboard updates - reduces buffering
+        lv_timer_create(lvgl_ui_update_timer_cb, 100, nullptr);  // 10 Hz UI update rate
         
         // Show boot screen
         ui_screens_show(UI_SCREEN_BOOT);

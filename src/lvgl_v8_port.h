@@ -50,8 +50,8 @@
 #define LVGL_PORT_TASK_PRIORITY                 (5)         // The priority of the LVGL timer task (higher = more priority)
                                                             // Increased from 2 to 5 to prioritize display updates over
                                                             // main loop and other tasks for smooth rendering
-#define LVGL_PORT_TASK_CORE                     (1)         // Pin LVGL task to Core 1 (display core)
-                                                            // Core 0 is used for WebServer only
+#define LVGL_PORT_TASK_CORE                     (1)         // Pin LVGL task to Core 1 (dedicated display core)
+                                                            // Core 0 is used for App task, NimBLE, and WebServer
                                                             // The core of the LVGL timer task, `-1` means the don't specify the core
                                                             // Default is the same as the main core
                                                             // This can be set to `1` only if the SoCs support dual-core,

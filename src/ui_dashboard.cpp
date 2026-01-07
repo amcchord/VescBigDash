@@ -49,7 +49,7 @@ void ui_dashboard_create(void) {
     lv_obj_set_size(g_dashboard.status_bar, 800, 30);
     lv_obj_align(g_dashboard.status_bar, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_add_style(g_dashboard.status_bar, &style_status_bar, LV_STATE_DEFAULT);
-    lv_obj_clear_flag(g_dashboard.status_bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(g_dashboard.status_bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_flex_flow(g_dashboard.status_bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(g_dashboard.status_bar, LV_FLEX_ALIGN_SPACE_BETWEEN, 
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -78,7 +78,7 @@ void ui_dashboard_create(void) {
     lv_obj_set_style_bg_opa(content, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(content, 0, 0);
     lv_obj_set_style_pad_all(content, 10, 0);
-    lv_obj_clear_flag(content, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(content, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     
     // ========================================================================
     // Top Gauges Row (Voltage, Current, Power)
@@ -89,7 +89,7 @@ void ui_dashboard_create(void) {
     lv_obj_set_style_bg_opa(gauges_row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(gauges_row, 0, 0);
     lv_obj_set_style_pad_all(gauges_row, 0, 0);
-    lv_obj_clear_flag(gauges_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(gauges_row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_flex_flow(gauges_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(gauges_row, LV_FLEX_ALIGN_SPACE_EVENLY, 
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -118,7 +118,7 @@ void ui_dashboard_create(void) {
     lv_obj_set_style_bg_opa(bars_row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(bars_row, 0, 0);
     lv_obj_set_style_pad_all(bars_row, 0, 0);
-    lv_obj_clear_flag(bars_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(bars_row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_flex_flow(bars_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(bars_row, LV_FLEX_ALIGN_SPACE_EVENLY, 
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -127,7 +127,7 @@ void ui_dashboard_create(void) {
     g_dashboard.battery_container = lv_obj_create(bars_row);
     lv_obj_set_size(g_dashboard.battery_container, 370, 70);
     lv_obj_add_style(g_dashboard.battery_container, &style_card, LV_STATE_DEFAULT);
-    lv_obj_clear_flag(g_dashboard.battery_container, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(g_dashboard.battery_container, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     
     g_dashboard.battery_label = lv_label_create(g_dashboard.battery_container);
     lv_label_set_text(g_dashboard.battery_label, "BATTERY");
@@ -152,7 +152,7 @@ void ui_dashboard_create(void) {
     g_dashboard.throttle_container = lv_obj_create(bars_row);
     lv_obj_set_size(g_dashboard.throttle_container, 370, 70);
     lv_obj_add_style(g_dashboard.throttle_container, &style_card, LV_STATE_DEFAULT);
-    lv_obj_clear_flag(g_dashboard.throttle_container, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(g_dashboard.throttle_container, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     
     g_dashboard.throttle_label = lv_label_create(g_dashboard.throttle_container);
     lv_label_set_text(g_dashboard.throttle_label, "THROTTLE");
@@ -183,7 +183,7 @@ void ui_dashboard_create(void) {
     lv_obj_set_style_bg_opa(metrics_row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(metrics_row, 0, 0);
     lv_obj_set_style_pad_all(metrics_row, 0, 0);
-    lv_obj_clear_flag(metrics_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(metrics_row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_flex_flow(metrics_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(metrics_row, LV_FLEX_ALIGN_SPACE_EVENLY, 
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -193,13 +193,13 @@ void ui_dashboard_create(void) {
                                                    UI_COLOR_LV_TEXT_PRIMARY, false, 
                                                    180, 100);
     
-    // FET Temperature card
-    g_dashboard.fet_temp_card = ui_create_metric_card(metrics_row, "FET TEMP", "°C",
+    // FET Temperature card (Fahrenheit)
+    g_dashboard.fet_temp_card = ui_create_metric_card(metrics_row, "FET TEMP", "°F",
                                                        UI_COLOR_LV_YELLOW, false, 
                                                        180, 100);
     
-    // Motor Temperature card
-    g_dashboard.motor_temp_card = ui_create_metric_card(metrics_row, "MTR TEMP", "°C",
+    // Motor Temperature card (Fahrenheit)
+    g_dashboard.motor_temp_card = ui_create_metric_card(metrics_row, "MTR TEMP", "°F",
                                                          UI_COLOR_LV_YELLOW, false, 
                                                          180, 100);
     
@@ -216,6 +216,7 @@ void ui_dashboard_create(void) {
     lv_obj_align(g_dashboard.button_bar, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_add_style(g_dashboard.button_bar, &style_header, LV_STATE_DEFAULT);
     lv_obj_clear_flag(g_dashboard.button_bar, LV_OBJ_FLAG_SCROLLABLE);
+    // Keep LV_OBJ_FLAG_CLICKABLE so child buttons can receive events
     lv_obj_set_flex_flow(g_dashboard.button_bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(g_dashboard.button_bar, LV_FLEX_ALIGN_SPACE_BETWEEN, 
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -262,7 +263,8 @@ void ui_dashboard_create(void) {
     lv_obj_set_style_bg_color(g_dashboard.fault_banner, UI_COLOR_LV_RED, 0);
     lv_obj_set_style_bg_opa(g_dashboard.fault_banner, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(g_dashboard.fault_banner, 8, 0);
-    lv_obj_clear_flag(g_dashboard.fault_banner, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_border_width(g_dashboard.fault_banner, 0, 0);
+    lv_obj_clear_flag(g_dashboard.fault_banner, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(g_dashboard.fault_banner, LV_OBJ_FLAG_HIDDEN);
     
     g_dashboard.fault_label = lv_label_create(g_dashboard.fault_banner);
@@ -282,11 +284,17 @@ void ui_dashboard_update(const VescTelemetry* telemetry) {
     char buf[32];
     
     // ========================================================================
-    // Update Voltage
+    // Update Voltage (scaled to battery cell count)
     // ========================================================================
     snprintf(buf, sizeof(buf), "%.1f", telemetry->voltage);
+    
+    // Calculate voltage gauge max based on cell count (4.2V per cell)
+    int voltageMax = 60;  // Default max
+    if (telemetry->cellCount > 0) {
+        voltageMax = (int)(telemetry->cellCount * CELL_VOLTAGE_FULL);
+    }
     ui_update_metric_card(&g_dashboard.voltage_card, buf, 
-                          (int)telemetry->voltage, 60);  // Max 60V
+                          (int)telemetry->voltage, voltageMax);
     
     // Update voltage color based on cell voltage
     lv_color_t voltColor = ui_get_voltage_color(telemetry->voltage, telemetry->cellCount);
@@ -382,22 +390,24 @@ void ui_dashboard_update(const VescTelemetry* telemetry) {
     lv_label_set_text(g_dashboard.erpm_card.value, buf);
     
     // ========================================================================
-    // Update FET Temperature
+    // Update FET Temperature (convert to Fahrenheit)
     // ========================================================================
-    snprintf(buf, sizeof(buf), "%.0f", telemetry->tempFet);
+    float fetTempF = telemetry->tempFet * 9.0f / 5.0f + 32.0f;
+    snprintf(buf, sizeof(buf), "%.0f", fetTempF);
     lv_label_set_text(g_dashboard.fet_temp_card.value, buf);
     
-    // Update color based on temperature
+    // Update color based on temperature (still using Celsius for thresholds)
     lv_color_t fetColor = ui_get_temp_color(telemetry->tempFet, FET_TEMP_WARNING_C, FET_TEMP_CRITICAL_C);
     lv_obj_set_style_text_color(g_dashboard.fet_temp_card.value, fetColor, 0);
     
     // ========================================================================
-    // Update Motor Temperature
+    // Update Motor Temperature (convert to Fahrenheit)
     // ========================================================================
-    snprintf(buf, sizeof(buf), "%.0f", telemetry->tempMotor);
+    float motorTempF = telemetry->tempMotor * 9.0f / 5.0f + 32.0f;
+    snprintf(buf, sizeof(buf), "%.0f", motorTempF);
     lv_label_set_text(g_dashboard.motor_temp_card.value, buf);
     
-    // Update color
+    // Update color (still using Celsius for thresholds)
     lv_color_t motorColor = ui_get_temp_color(telemetry->tempMotor, MOTOR_TEMP_WARNING_C, 120.0f);
     lv_obj_set_style_text_color(g_dashboard.motor_temp_card.value, motorColor, 0);
     

@@ -104,6 +104,11 @@ void ui_dashboard_create(void) {
     lv_label_set_text(g_dashboard.ble_label, "BLE: --");
     lv_obj_add_style(g_dashboard.ble_label, &style_label_status, LV_STATE_DEFAULT);
     
+    // CPU load display
+    g_dashboard.cpu_label = lv_label_create(g_dashboard.status_bar);
+    lv_label_set_text(g_dashboard.cpu_label, "CPU: --% | --%");
+    lv_obj_add_style(g_dashboard.cpu_label, &style_label_status, LV_STATE_DEFAULT);
+    
     // Time/uptime
     g_dashboard.time_label = lv_label_create(g_dashboard.status_bar);
     lv_label_set_text(g_dashboard.time_label, "00:00:00");
@@ -316,8 +321,35 @@ void ui_dashboard_create(void) {
 }
 
 // ============================================================================
-// Dashboard Update
+// Dashboard Update with Change Detection (reduces CPU by avoiding redundant redraws)
 // ============================================================================
+
+// Cache previous displayed values to avoid unnecessary label updates
+static struct {
+    char voltage[16];
+    char current[16];
+    char currentMax[32];
+    char batteryDetail[32];
+    char throttleDetail[32];
+    char erpm[16];
+    char fetTemp[16];
+    char motorTemp[16];
+    char mah[16];
+    char uptime[16];
+    int batteryPercent;
+    int throttlePercent;
+} g_prev_values = {};
+
+// Helper to update label only if text changed
+static bool update_label_if_changed(lv_obj_t* label, const char* new_text, char* cache, size_t cache_size) {
+    if (strcmp(cache, new_text) != 0) {
+        strncpy(cache, new_text, cache_size - 1);
+        cache[cache_size - 1] = '\0';
+        lv_label_set_text(label, new_text);
+        return true;
+    }
+    return false;
+}
 
 void ui_dashboard_update(const VescTelemetry* telemetry) {
     if (!telemetry) return;
@@ -325,53 +357,56 @@ void ui_dashboard_update(const VescTelemetry* telemetry) {
     char buf[32];
     
     // ========================================================================
-    // Update Voltage
+    // Update Voltage (only if changed)
     // ========================================================================
     snprintf(buf, sizeof(buf), "%.1f", telemetry->voltage);
-    lv_label_set_text(g_dashboard.voltage_card.value, buf);
-    
-    // Update voltage color based on cell voltage
-    lv_color_t voltColor = ui_get_voltage_color(telemetry->voltage, telemetry->cellCount);
-    lv_obj_set_style_text_color(g_dashboard.voltage_card.value, voltColor, 0);
+    if (update_label_if_changed(g_dashboard.voltage_card.value, buf, g_prev_values.voltage, sizeof(g_prev_values.voltage))) {
+        // Only update color when text changes
+        lv_color_t voltColor = ui_get_voltage_color(telemetry->voltage, telemetry->cellCount);
+        lv_obj_set_style_text_color(g_dashboard.voltage_card.value, voltColor, 0);
+    }
     
     // ========================================================================
-    // Update Current
+    // Update Current (only if changed)
     // ========================================================================
     snprintf(buf, sizeof(buf), "%.1f", telemetry->currentIn);
-    lv_label_set_text(g_dashboard.current_card.value, buf);
-    
-    // Update current color
-    lv_color_t currColor = ui_get_current_color(telemetry->currentIn, 100.0f);
-    lv_obj_set_style_text_color(g_dashboard.current_card.value, currColor, 0);
+    if (update_label_if_changed(g_dashboard.current_card.value, buf, g_prev_values.current, sizeof(g_prev_values.current))) {
+        // Only update color when text changes
+        lv_color_t currColor = ui_get_current_color(telemetry->currentIn, 100.0f);
+        lv_obj_set_style_text_color(g_dashboard.current_card.value, currColor, 0);
+    }
     
     // Track and display max current over 5 minutes
     float absCurrent = (telemetry->currentIn < 0) ? -telemetry->currentIn : telemetry->currentIn;
     update_max_current_tracking(absCurrent);
     snprintf(buf, sizeof(buf), "Max 5m: %.1fA", g_max_current_5min);
-    lv_label_set_text(g_dashboard.current_max_label, buf);
+    update_label_if_changed(g_dashboard.current_max_label, buf, g_prev_values.currentMax, sizeof(g_prev_values.currentMax));
     
     // ========================================================================
-    // Update Battery Bar
+    // Update Battery Bar (only if changed)
     // ========================================================================
-    lv_bar_set_value(g_dashboard.battery_bar, telemetry->batteryPercent, LV_ANIM_OFF);
-    
-    // Update bar color based on percentage
-    if (telemetry->batteryPercent < 20) {
-        lv_obj_set_style_bg_color(g_dashboard.battery_bar, UI_COLOR_LV_RED, LV_PART_INDICATOR);
-    } else if (telemetry->batteryPercent < 40) {
-        lv_obj_set_style_bg_color(g_dashboard.battery_bar, UI_COLOR_LV_YELLOW, LV_PART_INDICATOR);
-    } else {
-        lv_obj_set_style_bg_color(g_dashboard.battery_bar, UI_COLOR_LV_GREEN, LV_PART_INDICATOR);
+    if (g_prev_values.batteryPercent != telemetry->batteryPercent) {
+        g_prev_values.batteryPercent = telemetry->batteryPercent;
+        lv_bar_set_value(g_dashboard.battery_bar, telemetry->batteryPercent, LV_ANIM_OFF);
+        
+        // Update bar color based on percentage
+        if (telemetry->batteryPercent < 20) {
+            lv_obj_set_style_bg_color(g_dashboard.battery_bar, UI_COLOR_LV_RED, LV_PART_INDICATOR);
+        } else if (telemetry->batteryPercent < 40) {
+            lv_obj_set_style_bg_color(g_dashboard.battery_bar, UI_COLOR_LV_YELLOW, LV_PART_INDICATOR);
+        } else {
+            lv_obj_set_style_bg_color(g_dashboard.battery_bar, UI_COLOR_LV_GREEN, LV_PART_INDICATOR);
+        }
     }
     
     snprintf(buf, sizeof(buf), "%d%% | %dS @ %.2fV", 
              telemetry->batteryPercent, 
              telemetry->cellCount,
              telemetry->cellVoltage);
-    lv_label_set_text(g_dashboard.battery_detail, buf);
+    update_label_if_changed(g_dashboard.battery_detail, buf, g_prev_values.batteryDetail, sizeof(g_prev_values.batteryDetail));
     
     // ========================================================================
-    // Update Throttle Bar
+    // Update Throttle Bar (only if changed)
     // ========================================================================
     int throttlePercent = 0;
     if (telemetry->ppmValid) {
@@ -385,7 +420,10 @@ void ui_dashboard_update(const VescTelemetry* telemetry) {
     if (throttlePercent < 0) throttlePercent = 0;
     if (throttlePercent > 100) throttlePercent = 100;
     
-    lv_bar_set_value(g_dashboard.throttle_bar, throttlePercent, LV_ANIM_OFF);
+    if (g_prev_values.throttlePercent != throttlePercent) {
+        g_prev_values.throttlePercent = throttlePercent;
+        lv_bar_set_value(g_dashboard.throttle_bar, throttlePercent, LV_ANIM_OFF);
+    }
     
     if (telemetry->ppmValid) {
         snprintf(buf, sizeof(buf), "PPM: %d%%", throttlePercent);
@@ -394,10 +432,10 @@ void ui_dashboard_update(const VescTelemetry* telemetry) {
     } else {
         snprintf(buf, sizeof(buf), "No Input");
     }
-    lv_label_set_text(g_dashboard.throttle_detail, buf);
+    update_label_if_changed(g_dashboard.throttle_detail, buf, g_prev_values.throttleDetail, sizeof(g_prev_values.throttleDetail));
     
     // ========================================================================
-    // Update ERPM
+    // Update ERPM (only if changed)
     // ========================================================================
     int32_t erpm = (telemetry->rpm < 0) ? -telemetry->rpm : telemetry->rpm;
     if (erpm >= 1000) {
@@ -405,52 +443,53 @@ void ui_dashboard_update(const VescTelemetry* telemetry) {
     } else {
         snprintf(buf, sizeof(buf), "%d", (int)erpm);
     }
-    lv_label_set_text(g_dashboard.erpm_card.value, buf);
+    update_label_if_changed(g_dashboard.erpm_card.value, buf, g_prev_values.erpm, sizeof(g_prev_values.erpm));
     
     // ========================================================================
-    // Update FET Temperature (convert to Fahrenheit)
+    // Update FET Temperature (convert to Fahrenheit, only if changed)
     // ========================================================================
     float fetTempF = telemetry->tempFet * 9.0f / 5.0f + 32.0f;
     snprintf(buf, sizeof(buf), "%.0f", fetTempF);
-    lv_label_set_text(g_dashboard.fet_temp_card.value, buf);
-    
-    // Update color based on temperature (still using Celsius for thresholds)
-    lv_color_t fetColor = ui_get_temp_color(telemetry->tempFet, FET_TEMP_WARNING_C, FET_TEMP_CRITICAL_C);
-    lv_obj_set_style_text_color(g_dashboard.fet_temp_card.value, fetColor, 0);
-    
-    // ========================================================================
-    // Update Motor Temperature (convert to Fahrenheit)
-    // Show "--" if temp is below -40C (sensor not connected or invalid)
-    // ========================================================================
-    if (telemetry->tempMotor < -40.0f) {
-        lv_label_set_text(g_dashboard.motor_temp_card.value, "--");
-        lv_obj_set_style_text_color(g_dashboard.motor_temp_card.value, UI_COLOR_LV_TEXT_DIM, 0);
-    } else {
-        float motorTempF = telemetry->tempMotor * 9.0f / 5.0f + 32.0f;
-        snprintf(buf, sizeof(buf), "%.0f", motorTempF);
-        lv_label_set_text(g_dashboard.motor_temp_card.value, buf);
-        
-        // Update color (still using Celsius for thresholds)
-        lv_color_t motorColor = ui_get_temp_color(telemetry->tempMotor, MOTOR_TEMP_WARNING_C, 120.0f);
-        lv_obj_set_style_text_color(g_dashboard.motor_temp_card.value, motorColor, 0);
+    if (update_label_if_changed(g_dashboard.fet_temp_card.value, buf, g_prev_values.fetTemp, sizeof(g_prev_values.fetTemp))) {
+        // Update color based on temperature (still using Celsius for thresholds)
+        lv_color_t fetColor = ui_get_temp_color(telemetry->tempFet, FET_TEMP_WARNING_C, FET_TEMP_CRITICAL_C);
+        lv_obj_set_style_text_color(g_dashboard.fet_temp_card.value, fetColor, 0);
     }
     
     // ========================================================================
-    // Update mAh Consumed
+    // Update Motor Temperature (convert to Fahrenheit, only if changed)
+    // Show "--" if temp is below -40C (sensor not connected or invalid)
+    // ========================================================================
+    if (telemetry->tempMotor < -40.0f) {
+        if (update_label_if_changed(g_dashboard.motor_temp_card.value, "--", g_prev_values.motorTemp, sizeof(g_prev_values.motorTemp))) {
+            lv_obj_set_style_text_color(g_dashboard.motor_temp_card.value, UI_COLOR_LV_TEXT_DIM, 0);
+        }
+    } else {
+        float motorTempF = telemetry->tempMotor * 9.0f / 5.0f + 32.0f;
+        snprintf(buf, sizeof(buf), "%.0f", motorTempF);
+        if (update_label_if_changed(g_dashboard.motor_temp_card.value, buf, g_prev_values.motorTemp, sizeof(g_prev_values.motorTemp))) {
+            // Update color (still using Celsius for thresholds)
+            lv_color_t motorColor = ui_get_temp_color(telemetry->tempMotor, MOTOR_TEMP_WARNING_C, 120.0f);
+            lv_obj_set_style_text_color(g_dashboard.motor_temp_card.value, motorColor, 0);
+        }
+    }
+    
+    // ========================================================================
+    // Update mAh Consumed (only if changed)
     // ========================================================================
     int mah = (int)(telemetry->ampHours * 1000.0f);
     snprintf(buf, sizeof(buf), "%d", mah);
-    lv_label_set_text(g_dashboard.mah_card.value, buf);
+    update_label_if_changed(g_dashboard.mah_card.value, buf, g_prev_values.mah, sizeof(g_prev_values.mah));
     
     // ========================================================================
-    // Update Uptime
+    // Update Uptime (only if changed - changes every second)
     // ========================================================================
     unsigned long uptime = millis() / 1000;
     int hours = uptime / 3600;
     int mins = (uptime % 3600) / 60;
     int secs = uptime % 60;
     snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hours, mins, secs);
-    lv_label_set_text(g_dashboard.time_label, buf);
+    update_label_if_changed(g_dashboard.time_label, buf, g_prev_values.uptime, sizeof(g_prev_values.uptime));
     
     // ========================================================================
     // Handle Fault Display
@@ -486,6 +525,22 @@ void ui_dashboard_set_ble_status(const char* deviceName, bool connected) {
         lv_obj_set_style_text_color(g_dashboard.ble_label, UI_COLOR_LV_RED, 0);
     }
     lv_label_set_text(g_dashboard.ble_label, buf);
+}
+
+void ui_dashboard_set_cpu_load(uint8_t core0_load, uint8_t core1_load) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "CPU: %d%% | %d%%", core0_load, core1_load);
+    lv_label_set_text(g_dashboard.cpu_label, buf);
+    
+    // Color based on max load of either core
+    uint8_t maxLoad = (core0_load > core1_load) ? core0_load : core1_load;
+    if (maxLoad > 90) {
+        lv_obj_set_style_text_color(g_dashboard.cpu_label, UI_COLOR_LV_RED, 0);
+    } else if (maxLoad > 70) {
+        lv_obj_set_style_text_color(g_dashboard.cpu_label, UI_COLOR_LV_YELLOW, 0);
+    } else {
+        lv_obj_set_style_text_color(g_dashboard.cpu_label, UI_COLOR_LV_GREEN, 0);
+    }
 }
 
 // ============================================================================

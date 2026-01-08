@@ -251,6 +251,9 @@ const App = {
         
         // Warnings
         this.updateWarnings(data);
+        
+        // CPU Load
+        this.updateCpuLoad(data.cpuLoad0, data.cpuLoad1);
     },
     
     updateMetric: function(id, value) {
@@ -338,6 +341,32 @@ const App = {
             banner.classList.add('show');
         } else {
             banner.classList.remove('show');
+        }
+    },
+    
+    // Update CPU load display
+    updateCpuLoad: function(load0, load1) {
+        const cpu0El = document.getElementById('cpuLoad0');
+        const cpu1El = document.getElementById('cpuLoad1');
+        
+        if (cpu0El) {
+            cpu0El.textContent = (load0 !== undefined && load0 !== null) ? load0 : '--';
+            cpu0El.classList.remove('high', 'critical');
+            if (load0 > 90) {
+                cpu0El.classList.add('critical');
+            } else if (load0 > 70) {
+                cpu0El.classList.add('high');
+            }
+        }
+        
+        if (cpu1El) {
+            cpu1El.textContent = (load1 !== undefined && load1 !== null) ? load1 : '--';
+            cpu1El.classList.remove('high', 'critical');
+            if (load1 > 90) {
+                cpu1El.classList.add('critical');
+            } else if (load1 > 70) {
+                cpu1El.classList.add('high');
+            }
         }
     },
     

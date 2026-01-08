@@ -12,6 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "esp_timer.h"
 #include "esp_display_panel.hpp"
 #include "esp_log.h"
 #include "lvgl.h"
@@ -54,6 +55,7 @@ enum UIUpdateType {
     UI_UPDATE_TELEMETRY,
     UI_UPDATE_WIFI_STATUS,
     UI_UPDATE_BLE_STATUS,
+    UI_UPDATE_CPU_LOAD,
     UI_UPDATE_SCREEN_CHANGE,
     UI_UPDATE_SCANNING,
     UI_UPDATE_DEVICES,
@@ -128,6 +130,61 @@ static BLEDeviceInfo pendingConnectionDevice;
 static volatile bool hasPendingConnection = false;
 static SemaphoreHandle_t connectionMutex = nullptr;
 
+// CPU Load tracking (non-static for external access by web_server.cpp)
+volatile uint8_t g_cpuLoad0 = 0;
+volatile uint8_t g_cpuLoad1 = 0;
+static unsigned long lastCpuLoadUpdate = 0;
+
+// Get CPU load for a specific core using FreeRTOS idle task runtime stats
+// Optimized: No memory allocation, uses esp_timer for elapsed time measurement
+static void updateCpuLoad() {
+    // Track idle task runtime for each core
+    static uint32_t prevIdleTime0 = 0;
+    static uint32_t prevIdleTime1 = 0;
+    static int64_t prevMeasureTime = 0;
+    
+    TaskHandle_t idleTask0 = xTaskGetIdleTaskHandleForCore(0);
+    TaskHandle_t idleTask1 = xTaskGetIdleTaskHandleForCore(1);
+    
+    if (idleTask0 == nullptr || idleTask1 == nullptr) {
+        return;
+    }
+    
+    // Get current measurement time (microseconds)
+    int64_t currentTime = esp_timer_get_time();
+    
+    // Get idle task info (lightweight call, no allocation needed)
+    TaskStatus_t taskStatus0;
+    TaskStatus_t taskStatus1;
+    vTaskGetInfo(idleTask0, &taskStatus0, pdTRUE, eInvalid);
+    vTaskGetInfo(idleTask1, &taskStatus1, pdTRUE, eInvalid);
+    
+    // Calculate delta since last measurement
+    int64_t deltaTime = currentTime - prevMeasureTime;
+    uint32_t deltaIdle0 = taskStatus0.ulRunTimeCounter - prevIdleTime0;
+    uint32_t deltaIdle1 = taskStatus1.ulRunTimeCounter - prevIdleTime1;
+    
+    if (deltaTime > 0 && prevMeasureTime > 0) {
+        // Runtime counter resolution depends on configFREERTOS_RUN_TIME_COUNTER_TYPE
+        // On ESP32, it's typically in microseconds when using esp_timer
+        // CPU load = 100% - idle_percentage
+        
+        uint32_t idlePercent0 = (uint32_t)((deltaIdle0 * 100ULL) / deltaTime);
+        uint32_t idlePercent1 = (uint32_t)((deltaIdle1 * 100ULL) / deltaTime);
+        
+        // Clamp idle percentage (can exceed 100% due to measurement timing)
+        if (idlePercent0 > 100) idlePercent0 = 100;
+        if (idlePercent1 > 100) idlePercent1 = 100;
+        
+        g_cpuLoad0 = (uint8_t)(100 - idlePercent0);
+        g_cpuLoad1 = (uint8_t)(100 - idlePercent1);
+    }
+    
+    prevIdleTime0 = taskStatus0.ulRunTimeCounter;
+    prevIdleTime1 = taskStatus1.ulRunTimeCounter;
+    prevMeasureTime = currentTime;
+}
+
 // ============================================================================
 // LVGL Timer Callback - Runs on Core 1 within LVGL context
 // ============================================================================
@@ -153,6 +210,10 @@ static void lvgl_ui_update_timer_cb(lv_timer_t* timer) {
             
         case UI_UPDATE_BLE_STATUS:
             ui_dashboard_set_ble_status(localUpdate.stringData, localUpdate.boolData);
+            break;
+            
+        case UI_UPDATE_CPU_LOAD:
+            ui_dashboard_set_cpu_load(localUpdate.intData, localUpdate.intData2);
             break;
             
         case UI_UPDATE_SCREEN_CHANGE:
@@ -659,6 +720,18 @@ static void appTask(void* param) {
                             sizeof(update.stringData) - 1);
                     update.boolData = wifiMgr.isAccessPoint();
                     queueUIUpdate(update);
+                }
+                
+                // Update CPU load periodically (every second)
+                if (now - lastCpuLoadUpdate >= 1000) {
+                    lastCpuLoadUpdate = now;
+                    updateCpuLoad();
+                    
+                    UIUpdate cpuUpdate = {};
+                    cpuUpdate.type = UI_UPDATE_CPU_LOAD;
+                    cpuUpdate.intData = g_cpuLoad0;
+                    cpuUpdate.intData2 = g_cpuLoad1;
+                    queueUIUpdate(cpuUpdate);
                 }
                 break;
             }

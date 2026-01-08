@@ -133,6 +133,44 @@ body {
     background: var(--accent-cyan);
 }
 
+/* CPU Status */
+.cpu-status {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 12px;
+    background: var(--bg-card);
+    border-radius: var(--border-radius);
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.cpu-label {
+    color: var(--text-muted);
+    margin-right: 4px;
+}
+
+.cpu-value {
+    color: var(--accent-green);
+    font-weight: 600;
+    min-width: 24px;
+    text-align: right;
+}
+
+.cpu-value.high {
+    color: var(--accent-yellow);
+}
+
+.cpu-value.critical {
+    color: var(--accent-red);
+}
+
+.cpu-separator {
+    color: var(--text-muted);
+    margin: 0 2px;
+}
+
 /* Connection Status */
 .connection-status {
     display: flex;

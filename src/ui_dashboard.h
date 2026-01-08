@@ -45,6 +45,7 @@ typedef struct {
     lv_obj_t* status_bar;
     lv_obj_t* wifi_label;
     lv_obj_t* ble_label;
+    lv_obj_t* cpu_label;
     lv_obj_t* time_label;
     
     // Main gauge cards
@@ -97,6 +98,7 @@ void ui_dashboard_update(const VescTelemetry* telemetry);
 // Update status bar information
 void ui_dashboard_set_wifi_status(const char* ip, bool isAP);
 void ui_dashboard_set_ble_status(const char* deviceName, bool connected);
+void ui_dashboard_set_cpu_load(uint8_t core0_load, uint8_t core1_load);
 
 // Show/hide fault banner
 void ui_dashboard_show_fault(const char* faultText);

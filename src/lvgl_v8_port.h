@@ -44,8 +44,8 @@
 /**
  * LVGL timer handle task related parameters, can be adjusted by users
  */
-#define LVGL_PORT_TASK_MAX_DELAY_MS             (500)       // The maximum delay of the LVGL timer task, in milliseconds
-#define LVGL_PORT_TASK_MIN_DELAY_MS             (10)        // The minimum delay of the LVGL timer task, in milliseconds (increased for stability)
+#define LVGL_PORT_TASK_MAX_DELAY_MS             (16)       // The maximum delay of the LVGL timer task, in milliseconds
+#define LVGL_PORT_TASK_MIN_DELAY_MS             (10)        // The minimum delay of the LVGL timer task, in milliseconds (~60Hz max)
 #define LVGL_PORT_TASK_STACK_SIZE               (6 * 1024)  // The stack size of the LVGL timer task (reduced from 6KB)
 #define LVGL_PORT_TASK_PRIORITY                 (5)         // The priority of the LVGL timer task (higher = more priority)
                                                             // Increased from 2 to 5 to prioritize display updates over
@@ -73,7 +73,7 @@
 #define LVGL_PORT_AVOID_TEARING_MODE            (CONFIG_LVGL_PORT_AVOID_TEARING_MODE)
                                                         // Valid if using ESP-IDF
 #else
-#define LVGL_PORT_AVOID_TEARING_MODE            (3)     // Valid if using Arduino
+#define LVGL_PORT_AVOID_TEARING_MODE            (3)     // Double buffer + direct mode (recommended - only redraws changed areas)
 #endif
 
 #if LVGL_PORT_AVOID_TEARING_MODE != 0

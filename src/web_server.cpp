@@ -11,6 +11,10 @@ WebServerManager webServer;
 // External WiFi manager (defined in main.cpp context, but we use a simpler approach)
 extern WiFiManager wifiMgr;
 
+// External CPU load values from main.cpp
+extern volatile uint8_t g_cpuLoad0;
+extern volatile uint8_t g_cpuLoad1;
+
 // Temporary buffer for POST body handling
 static String postBodyBuffer;
 static WebServerManager* webServerInstance = nullptr;
@@ -601,6 +605,10 @@ String WebServerManager::generateTelemetryJson(const VescTelemetry& telemetry) {
     // Calculate power
     doc["power"] = telemetry.voltage * telemetry.currentIn;
     
+    // CPU load
+    doc["cpuLoad0"] = g_cpuLoad0;
+    doc["cpuLoad1"] = g_cpuLoad1;
+    
     String output;
     serializeJson(doc, output);
     return output;
@@ -633,6 +641,8 @@ String WebServerManager::generateStatusJson() {
     doc["wsClients"] = getClientCount();
     doc["uptime"] = millis() / 1000;
     doc["freeHeap"] = ESP.getFreeHeap();
+    doc["cpuLoad0"] = g_cpuLoad0;
+    doc["cpuLoad1"] = g_cpuLoad1;
     
     String output;
     serializeJson(doc, output);

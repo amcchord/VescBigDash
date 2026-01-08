@@ -20,6 +20,12 @@
             </nav>
         </div>
         <div class="header-right">
+            <div class="cpu-status" title="ESP32 CPU Load (Core 0 | Core 1)">
+                <span class="cpu-label">CPU:</span>
+                <span class="cpu-value" id="cpuLoad0">--</span>%
+                <span class="cpu-separator">|</span>
+                <span class="cpu-value" id="cpuLoad1">--</span>%
+            </div>
             <a href="/wifi.html" class="header-link" title="WiFi Settings">WiFi</a>
             <div class="connection-status">
                 <span class="status-dot" id="statusDot"></span>

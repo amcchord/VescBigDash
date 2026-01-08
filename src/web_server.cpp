@@ -2,9 +2,14 @@
 #include "ble_vesc.h"
 #include "vesc_config.h"
 #include "web_content.h"
+#include "storage.h"
+#include "wifi_manager.h"
 
 // Global instance
 WebServerManager webServer;
+
+// External WiFi manager (defined in main.cpp context, but we use a simpler approach)
+extern WiFiManager wifiMgr;
 
 // Temporary buffer for POST body handling
 static String postBodyBuffer;
@@ -157,6 +162,20 @@ void WebServerManager::setupStaticFiles() {
             request->send(response);
         } else {
             request->send(404, "text/plain", "Index not found");
+        }
+    });
+    
+    // Serve wifi.html
+    server->on("/wifi.html", HTTP_GET, [](AsyncWebServerRequest* request) {
+        const WebFile* file = findWebFile("/wifi.html");
+        if (file) {
+            AsyncWebServerResponse* response = request->beginResponse(
+                200, file->mimeType, file->data, file->length);
+            response->addHeader("Content-Encoding", "gzip");
+            response->addHeader("Cache-Control", "no-cache");
+            request->send(response);
+        } else {
+            request->send(404, "text/plain", "WiFi page not found");
         }
     });
     
@@ -320,6 +339,129 @@ void WebServerManager::setupApiRoutes() {
     // Health check
     server->on("/health", HTTP_GET, [](AsyncWebServerRequest* request) {
         request->send(200, "text/plain", "OK");
+    });
+    
+    // ========================================================================
+    // WiFi Management API Endpoints
+    // ========================================================================
+    
+    // Get WiFi status
+    server->on("/api/wifi/status", HTTP_GET, [](AsyncWebServerRequest* request) {
+        JsonDocument doc;
+        
+        doc["connected"] = wifiMgr.isConnected();
+        doc["isAP"] = wifiMgr.isAccessPoint();
+        doc["ssid"] = wifiMgr.getSSID();
+        doc["ip"] = wifiMgr.getIPAddress();
+        doc["rssi"] = wifiMgr.getRSSI();
+        doc["apName"] = wifiMgr.getAPName();
+        
+        String output;
+        serializeJson(doc, output);
+        request->send(200, "application/json", output);
+    });
+    
+    // Get stored networks (SSIDs only, no passwords for security)
+    server->on("/api/wifi/networks", HTTP_GET, [](AsyncWebServerRequest* request) {
+        JsonDocument doc;
+        JsonArray networks = doc.to<JsonArray>();
+        
+        std::vector<String> ssids = storage.getWifiSSIDs();
+        for (size_t i = 0; i < ssids.size(); i++) {
+            networks.add(ssids[i]);
+        }
+        
+        String output;
+        serializeJson(doc, output);
+        request->send(200, "application/json", output);
+    });
+    
+    // Add a new network - POST with body handler
+    server->on("/api/wifi/networks", HTTP_POST,
+        // Request handler (called after body is received)
+        [](AsyncWebServerRequest* request) {
+            if (postBodyBuffer.length() > 0) {
+                JsonDocument doc;
+                DeserializationError error = deserializeJson(doc, postBodyBuffer);
+                
+                if (error) {
+                    request->send(400, "application/json", "{\"success\":false,\"error\":\"Invalid JSON\"}");
+                } else {
+                    const char* ssid = doc["ssid"];
+                    const char* password = doc["password"];
+                    
+                    if (!ssid || strlen(ssid) == 0) {
+                        request->send(400, "application/json", "{\"success\":false,\"error\":\"SSID required\"}");
+                    } else {
+                        bool success = storage.saveWifiNetwork(String(ssid), String(password ? password : ""));
+                        if (success) {
+                            request->send(200, "application/json", "{\"success\":true}");
+                        } else {
+                            request->send(500, "application/json", "{\"success\":false,\"error\":\"Failed to save network (max 5 networks)\"}");
+                        }
+                    }
+                }
+            } else {
+                request->send(400, "application/json", "{\"success\":false,\"error\":\"No body received\"}");
+            }
+            postBodyBuffer = "";
+        },
+        nullptr,
+        // Body handler
+        [](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+            if (index == 0) {
+                postBodyBuffer = "";
+            }
+            for (size_t i = 0; i < len; i++) {
+                postBodyBuffer += (char)data[i];
+            }
+        }
+    );
+    
+    // Delete a network - DELETE with ssid query parameter
+    server->on("/api/wifi/networks", HTTP_DELETE, [](AsyncWebServerRequest* request) {
+        if (!request->hasParam("ssid")) {
+            request->send(400, "application/json", "{\"success\":false,\"error\":\"SSID parameter required\"}");
+            return;
+        }
+        
+        String ssid = request->getParam("ssid")->value();
+        bool success = storage.removeWifiNetwork(ssid);
+        
+        if (success) {
+            request->send(200, "application/json", "{\"success\":true}");
+        } else {
+            request->send(404, "application/json", "{\"success\":false,\"error\":\"Network not found\"}");
+        }
+    });
+    
+    // Trigger WiFi scan
+    server->on("/api/wifi/scan", HTTP_POST, [](AsyncWebServerRequest* request) {
+        wifiMgr.startScan();
+        request->send(200, "application/json", "{\"success\":true,\"message\":\"Scan started\"}");
+    });
+    
+    // Get scan results
+    server->on("/api/wifi/scan", HTTP_GET, [](AsyncWebServerRequest* request) {
+        JsonDocument doc;
+        
+        doc["scanning"] = !wifiMgr.isScanComplete();
+        
+        JsonArray networks = doc["networks"].to<JsonArray>();
+        
+        if (wifiMgr.isScanComplete()) {
+            std::vector<ScannedNetwork> results = wifiMgr.getScannedNetworks();
+            for (size_t i = 0; i < results.size(); i++) {
+                JsonObject network = networks.add<JsonObject>();
+                network["ssid"] = results[i].ssid;
+                network["rssi"] = results[i].rssi;
+                network["secure"] = !results[i].isOpen;
+            }
+        }
+        
+        String output;
+        serializeJson(doc, output);
+        request->send(200, "application/json", output);
     });
 }
 

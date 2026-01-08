@@ -1,11 +1,19 @@
 #include "wifi_manager.h"
+#include "storage.h"
 
-// Define the known networks
-const WiFiNetwork KNOWN_NETWORKS[] = {
-    {"SvensHaus", "montreal19"},
-    {"McLab", "gogogadget"}
-};
-const int KNOWN_NETWORKS_COUNT = sizeof(KNOWN_NETWORKS) / sizeof(KNOWN_NETWORKS[0]);
+// ----------------------------------------------------------------------------
+// Compile-Time Credentials (if wifi_credentials.h exists)
+// ----------------------------------------------------------------------------
+
+#if __has_include("wifi_credentials.h")
+    #include "wifi_credentials.h"
+    #define HAS_COMPILE_TIME_CREDENTIALS 1
+#else
+    // No compile-time credentials - will use NVS stored networks only
+    const WiFiNetwork COMPILE_TIME_NETWORKS[] = {};
+    const int COMPILE_TIME_NETWORKS_COUNT = 0;
+    #define HAS_COMPILE_TIME_CREDENTIALS 0
+#endif
 
 // ----------------------------------------------------------------------------
 // Constructor
@@ -13,8 +21,10 @@ const int KNOWN_NETWORKS_COUNT = sizeof(KNOWN_NETWORKS) / sizeof(KNOWN_NETWORKS[
 
 WiFiManager::WiFiManager() 
     : state(WIFI_STATE_DISCONNECTED)
+    , stateBeforeScan(WIFI_STATE_DISCONNECTED)
     , lastConnectAttempt(0)
     , currentNetworkIndex(0)
+    , scanInProgress(false)
 {
 }
 
@@ -34,6 +44,14 @@ void WiFiManager::begin() {
     
     Serial.printf("[WiFi] MAC Address: %s\n", WiFi.macAddress().c_str());
     Serial.printf("[WiFi] AP Name will be: %s\n", apName.c_str());
+    
+    #if HAS_COMPILE_TIME_CREDENTIALS
+        Serial.printf("[WiFi] Compile-time networks: %d\n", COMPILE_TIME_NETWORKS_COUNT);
+    #else
+        Serial.println("[WiFi] No compile-time credentials (wifi_credentials.h not found)");
+    #endif
+    
+    Serial.printf("[WiFi] NVS stored networks: %d\n", storage.getWifiNetworkCount());
 }
 
 // ----------------------------------------------------------------------------
@@ -61,12 +79,46 @@ bool WiFiManager::connectToKnownNetworks() {
     
     state = WIFI_STATE_CONNECTING;
     
-    for (int i = 0; i < KNOWN_NETWORKS_COUNT; i++) {
-        const WiFiNetwork& network = KNOWN_NETWORKS[i];
-        Serial.printf("[WiFi] Trying: %s\n", network.ssid);
+    // First try compile-time networks (highest priority)
+    #if HAS_COMPILE_TIME_CREDENTIALS
+    for (int i = 0; i < COMPILE_TIME_NETWORKS_COUNT; i++) {
+        const WiFiNetwork& network = COMPILE_TIME_NETWORKS[i];
+        Serial.printf("[WiFi] Trying compile-time: %s\n", network.ssid);
         
         if (tryConnectNetwork(network.ssid, network.password)) {
             Serial.printf("[WiFi] Connected to: %s\n", network.ssid);
+            Serial.printf("[WiFi] IP Address: %s\n", WiFi.localIP().toString().c_str());
+            currentSSID = network.ssid;
+            state = WIFI_STATE_CONNECTED_STA;
+            return true;
+        }
+    }
+    #endif
+    
+    // Then try NVS stored networks
+    std::vector<StoredWifiNetwork> storedNetworks = storage.getWifiNetworks();
+    for (size_t i = 0; i < storedNetworks.size(); i++) {
+        const StoredWifiNetwork& network = storedNetworks[i];
+        
+        // Skip if this SSID was already tried from compile-time list
+        bool alreadyTried = false;
+        #if HAS_COMPILE_TIME_CREDENTIALS
+        for (int j = 0; j < COMPILE_TIME_NETWORKS_COUNT; j++) {
+            if (network.ssid == COMPILE_TIME_NETWORKS[j].ssid) {
+                alreadyTried = true;
+                break;
+            }
+        }
+        #endif
+        
+        if (alreadyTried) {
+            continue;
+        }
+        
+        Serial.printf("[WiFi] Trying stored: %s\n", network.ssid.c_str());
+        
+        if (tryConnectNetwork(network.ssid.c_str(), network.password.c_str())) {
+            Serial.printf("[WiFi] Connected to: %s\n", network.ssid.c_str());
             Serial.printf("[WiFi] IP Address: %s\n", WiFi.localIP().toString().c_str());
             currentSSID = network.ssid;
             state = WIFI_STATE_CONNECTED_STA;
@@ -134,6 +186,127 @@ void WiFiManager::disconnect() {
 }
 
 // ----------------------------------------------------------------------------
+// Network Scanning
+// ----------------------------------------------------------------------------
+
+bool WiFiManager::startScan() {
+    if (scanInProgress) {
+        Serial.println("[WiFi] Scan already in progress");
+        return false;
+    }
+    
+    Serial.println("[WiFi] Starting network scan...");
+    
+    // Save current state to restore after scan
+    stateBeforeScan = state;
+    
+    // If in AP mode, we need to switch to STA+AP mode for scanning
+    if (state == WIFI_STATE_AP_MODE) {
+        WiFi.mode(WIFI_AP_STA);
+    } else {
+        WiFi.mode(WIFI_STA);
+    }
+    
+    // Start async scan
+    WiFi.scanNetworks(true);  // true = async
+    scanInProgress = true;
+    state = WIFI_STATE_SCANNING;
+    
+    return true;
+}
+
+bool WiFiManager::isScanComplete() {
+    if (!scanInProgress) {
+        return true;
+    }
+    
+    int result = WiFi.scanComplete();
+    
+    if (result == WIFI_SCAN_RUNNING) {
+        return false;
+    }
+    
+    // Scan finished (result >= 0) or failed (result < 0)
+    processScanResults();
+    return true;
+}
+
+void WiFiManager::processScanResults() {
+    lastScanResults.clear();
+    
+    int numNetworks = WiFi.scanComplete();
+    
+    if (numNetworks > 0) {
+        Serial.printf("[WiFi] Scan found %d networks\n", numNetworks);
+        
+        for (int i = 0; i < numNetworks; i++) {
+            String ssid = WiFi.SSID(i);
+            
+            // Skip hidden networks (empty SSID)
+            if (ssid.isEmpty()) {
+                continue;
+            }
+            
+            // Check for duplicates (same SSID from multiple APs)
+            bool isDuplicate = false;
+            for (size_t j = 0; j < lastScanResults.size(); j++) {
+                if (lastScanResults[j].ssid == ssid) {
+                    // Keep the one with stronger signal
+                    if (WiFi.RSSI(i) > lastScanResults[j].rssi) {
+                        lastScanResults[j].rssi = WiFi.RSSI(i);
+                        lastScanResults[j].encryptionType = WiFi.encryptionType(i);
+                        lastScanResults[j].isOpen = (WiFi.encryptionType(i) == WIFI_AUTH_OPEN);
+                    }
+                    isDuplicate = true;
+                    break;
+                }
+            }
+            
+            if (!isDuplicate) {
+                lastScanResults.push_back(ScannedNetwork(
+                    ssid,
+                    WiFi.RSSI(i),
+                    WiFi.encryptionType(i)
+                ));
+            }
+        }
+        
+        // Sort by signal strength (strongest first)
+        for (size_t i = 0; i < lastScanResults.size(); i++) {
+            for (size_t j = i + 1; j < lastScanResults.size(); j++) {
+                if (lastScanResults[j].rssi > lastScanResults[i].rssi) {
+                    ScannedNetwork temp = lastScanResults[i];
+                    lastScanResults[i] = lastScanResults[j];
+                    lastScanResults[j] = temp;
+                }
+            }
+        }
+    } else if (numNetworks == 0) {
+        Serial.println("[WiFi] Scan found no networks");
+    } else {
+        Serial.printf("[WiFi] Scan failed with error: %d\n", numNetworks);
+    }
+    
+    // Clean up scan
+    WiFi.scanDelete();
+    scanInProgress = false;
+    
+    // Restore previous state
+    if (stateBeforeScan == WIFI_STATE_AP_MODE) {
+        WiFi.mode(WIFI_AP);
+        state = WIFI_STATE_AP_MODE;
+    } else if (stateBeforeScan == WIFI_STATE_CONNECTED_STA) {
+        state = WIFI_STATE_CONNECTED_STA;
+    } else {
+        state = WIFI_STATE_DISCONNECTED;
+    }
+}
+
+std::vector<ScannedNetwork> WiFiManager::getScannedNetworks() {
+    return lastScanResults;
+}
+
+// ----------------------------------------------------------------------------
 // State Queries
 // ----------------------------------------------------------------------------
 
@@ -187,6 +360,8 @@ String WiFiManager::getStatusString() {
             return "WiFi: " + getIPAddress();
         case WIFI_STATE_AP_MODE:
             return "AP: " + getIPAddress();
+        case WIFI_STATE_SCANNING:
+            return "WiFi: Scanning...";
         default:
             return "WiFi: Unknown";
     }
@@ -197,6 +372,11 @@ String WiFiManager::getStatusString() {
 // ----------------------------------------------------------------------------
 
 void WiFiManager::update() {
+    // Check if scan completed
+    if (scanInProgress) {
+        isScanComplete();
+    }
+    
     // Check if STA connection was lost
     if (state == WIFI_STATE_CONNECTED_STA) {
         if (WiFi.status() != WL_CONNECTED) {

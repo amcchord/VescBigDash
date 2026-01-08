@@ -53,19 +53,12 @@ static void update_max_current_tracking(float absCurrent) {
 }
 
 // Button callbacks
-static ui_dashboard_btn_cb_t g_menu_cb = NULL;
 static ui_dashboard_btn_cb_t g_disconnect_cb = NULL;
 static ui_dashboard_btn_cb_t g_settings_cb = NULL;
 
 // ============================================================================
 // Internal Button Event Handlers
 // ============================================================================
-
-static void menu_btn_event_cb(lv_event_t* e) {
-    if (g_menu_cb) {
-        g_menu_cb();
-    }
-}
 
 static void disconnect_btn_event_cb(lv_event_t* e) {
     if (g_disconnect_cb) {
@@ -141,20 +134,22 @@ void ui_dashboard_create(void) {
     lv_obj_set_flex_align(gauges_row, LV_FLEX_ALIGN_SPACE_EVENLY, 
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     
-    // Voltage display (large text, no arc)
+    // Voltage display (large digital font)
     g_dashboard.voltage_card = ui_create_metric_card(gauges_row, "VOLTAGE", "V",
                                                       UI_COLOR_LV_GREEN, false, 
                                                       380, 170);
-    // Re-center the voltage value label for better readability
-    lv_obj_align(g_dashboard.voltage_card.value, LV_ALIGN_CENTER, 0, 0);
+    // Use custom 90px digital font for voltage value
+    lv_obj_set_style_text_font(g_dashboard.voltage_card.value, &digital_90, 0);
+    lv_obj_align(g_dashboard.voltage_card.value, LV_ALIGN_CENTER, 0, 5);
     
-    // Current display (large text, no arc)
+    // Current display (large digital font)
     g_dashboard.current_card = ui_create_metric_card(gauges_row, "CURRENT", "A",
                                                       UI_COLOR_LV_CYAN, false, 
                                                       380, 170);
-    // Adjust current value position to make room for max label below
-    lv_obj_align(g_dashboard.current_card.value, LV_ALIGN_CENTER, 0, -10);
-    lv_obj_align(g_dashboard.current_card.unit, LV_ALIGN_CENTER, 0, 25);
+    // Use custom 64px digital font for current value
+    lv_obj_set_style_text_font(g_dashboard.current_card.value, &digital_64, 0);
+    lv_obj_align(g_dashboard.current_card.value, LV_ALIGN_CENTER, 0, -5);
+    lv_obj_align(g_dashboard.current_card.unit, LV_ALIGN_CENTER, 0, 35);
     
     // Add small max current label to current card
     g_dashboard.current_max_label = lv_label_create(g_dashboard.current_card.card);
@@ -249,13 +244,13 @@ void ui_dashboard_create(void) {
     lv_obj_align(g_dashboard.erpm_card.unit, LV_ALIGN_BOTTOM_MID, 0, -1);
     
     // FET Temperature card (Fahrenheit)
-    g_dashboard.fet_temp_card = ui_create_metric_card(metrics_row, "FET TEMP", "°F",
+    g_dashboard.fet_temp_card = ui_create_metric_card(metrics_row, "VESC TEMP", "°F",
                                                        UI_COLOR_LV_YELLOW, false, 
                                                        180, 100);
     lv_obj_align(g_dashboard.fet_temp_card.unit, LV_ALIGN_BOTTOM_MID, 0, -1);
     
     // Motor Temperature card (Fahrenheit)
-    g_dashboard.motor_temp_card = ui_create_metric_card(metrics_row, "MTR TEMP", "°F",
+    g_dashboard.motor_temp_card = ui_create_metric_card(metrics_row, "MOTOR TEMP", "°F",
                                                          UI_COLOR_LV_YELLOW, false, 
                                                          180, 100);
     lv_obj_align(g_dashboard.motor_temp_card.unit, LV_ALIGN_BOTTOM_MID, 0, -1);
@@ -277,17 +272,6 @@ void ui_dashboard_create(void) {
     lv_obj_set_flex_flow(g_dashboard.button_bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(g_dashboard.button_bar, LV_FLEX_ALIGN_SPACE_BETWEEN, 
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    
-    // Menu button
-    g_dashboard.menu_btn = lv_btn_create(g_dashboard.button_bar);
-    lv_obj_set_size(g_dashboard.menu_btn, 120, 36);
-    lv_obj_add_style(g_dashboard.menu_btn, &style_btn_secondary, LV_STATE_DEFAULT);
-    lv_obj_add_style(g_dashboard.menu_btn, &style_btn_pressed, LV_STATE_PRESSED);
-    lv_obj_add_event_cb(g_dashboard.menu_btn, menu_btn_event_cb, LV_EVENT_CLICKED, NULL);
-    
-    lv_obj_t* menu_label = lv_label_create(g_dashboard.menu_btn);
-    lv_label_set_text(menu_label, "Menu");
-    lv_obj_center(menu_label);
     
     // Disconnect button
     g_dashboard.disconnect_btn = lv_btn_create(g_dashboard.button_bar);
@@ -436,14 +420,20 @@ void ui_dashboard_update(const VescTelemetry* telemetry) {
     
     // ========================================================================
     // Update Motor Temperature (convert to Fahrenheit)
+    // Show "--" if temp is below -40C (sensor not connected or invalid)
     // ========================================================================
-    float motorTempF = telemetry->tempMotor * 9.0f / 5.0f + 32.0f;
-    snprintf(buf, sizeof(buf), "%.0f", motorTempF);
-    lv_label_set_text(g_dashboard.motor_temp_card.value, buf);
-    
-    // Update color (still using Celsius for thresholds)
-    lv_color_t motorColor = ui_get_temp_color(telemetry->tempMotor, MOTOR_TEMP_WARNING_C, 120.0f);
-    lv_obj_set_style_text_color(g_dashboard.motor_temp_card.value, motorColor, 0);
+    if (telemetry->tempMotor < -40.0f) {
+        lv_label_set_text(g_dashboard.motor_temp_card.value, "--");
+        lv_obj_set_style_text_color(g_dashboard.motor_temp_card.value, UI_COLOR_LV_TEXT_DIM, 0);
+    } else {
+        float motorTempF = telemetry->tempMotor * 9.0f / 5.0f + 32.0f;
+        snprintf(buf, sizeof(buf), "%.0f", motorTempF);
+        lv_label_set_text(g_dashboard.motor_temp_card.value, buf);
+        
+        // Update color (still using Celsius for thresholds)
+        lv_color_t motorColor = ui_get_temp_color(telemetry->tempMotor, MOTOR_TEMP_WARNING_C, 120.0f);
+        lv_obj_set_style_text_color(g_dashboard.motor_temp_card.value, motorColor, 0);
+    }
     
     // ========================================================================
     // Update mAh Consumed
@@ -526,10 +516,6 @@ lv_obj_t* ui_dashboard_get_screen(void) {
 // ============================================================================
 // Callback Registration
 // ============================================================================
-
-void ui_dashboard_set_menu_callback(ui_dashboard_btn_cb_t cb) {
-    g_menu_cb = cb;
-}
 
 void ui_dashboard_set_disconnect_callback(ui_dashboard_btn_cb_t cb) {
     g_disconnect_cb = cb;

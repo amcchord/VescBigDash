@@ -76,6 +76,10 @@ LV_FONT_DECLARE(lv_font_montserrat_22);
 LV_FONT_DECLARE(lv_font_montserrat_18);
 LV_FONT_DECLARE(lv_font_montserrat_14);
 
+// Custom digital fonts for voltage/current (Tomorrow Bold Italic)
+LV_FONT_DECLARE(digital_64);
+LV_FONT_DECLARE(digital_90);
+
 // ----------------------------------------------------------------------------
 // Style Initialization
 // ----------------------------------------------------------------------------

@@ -60,7 +60,8 @@ enum UIUpdateType {
     UI_UPDATE_BOOT_STATUS,
     UI_UPDATE_CONNECTING,
     UI_UPDATE_RECONNECTING,
-    UI_UPDATE_FAULT
+    UI_UPDATE_FAULT,
+    UI_UPDATE_WIFI_SCAN_COMPLETE
 };
 
 // UI update data structure
@@ -106,7 +107,7 @@ enum AppState {
 
 static volatile AppState appState = STATE_BOOTING;
 static BLEVescManager bleVesc;
-static WiFiManager wifiMgr;
+WiFiManager wifiMgr;  // Non-static so web_server.cpp can access it via extern
 static Board* board = nullptr;
 static TaskHandle_t appTaskHandle = nullptr;
 
@@ -117,6 +118,10 @@ static unsigned long lastWifiStatusUpdate = 0;
 // Store last devices for UI callback access
 static std::vector<BLEDeviceInfo> lastDiscoveredDevices;
 static SemaphoreHandle_t devicesMutex = nullptr;
+
+// WiFi scan state
+static volatile bool wifiScanPending = false;
+static std::vector<ScannedNetwork> lastWifiScanResults;
 
 // Pending connection info (set by UI callback, processed by app task)
 static BLEDeviceInfo pendingConnectionDevice;
@@ -184,9 +189,24 @@ static void lvgl_ui_update_timer_cb(lv_timer_t* timer) {
             ui_reconnecting_set_attempt(localUpdate.intData, localUpdate.intData2);
             break;
             
+        case UI_UPDATE_WIFI_SCAN_COMPLETE:
+            ui_wifi_set_scanning(false);
+            ui_wifi_update_available_networks(lastWifiScanResults);
+            break;
+            
         default:
             break;
         }
+    }
+    
+    // Check if WiFi scan completed (poll since scan is async)
+    if (wifiScanPending && wifiMgr.isScanComplete()) {
+        wifiScanPending = false;
+        lastWifiScanResults = wifiMgr.getScannedNetworks();
+        
+        // Update UI directly since we're in LVGL context
+        ui_wifi_set_scanning(false);
+        ui_wifi_update_available_networks(lastWifiScanResults);
     }
 }
 
@@ -374,10 +394,6 @@ static void onReconnectingCancel() {
     ui_screens_show(UI_SCREEN_DEVICE_SELECT);
 }
 
-static void onDashboardMenu() {
-    Serial.println("[App] Menu button pressed");
-}
-
 static void onDashboardDisconnect() {
     Serial.println("[App] Disconnect button pressed");
     
@@ -419,6 +435,80 @@ static void onSettingsBack() {
 static void onSettingsClearVesc() {
     Serial.println("[App] Clear saved VESC");
     storage.clearLastVesc();
+}
+
+static void onSettingsWifi() {
+    Serial.println("[App] WiFi settings button pressed");
+    
+    // Update WiFi screen with current status
+    ui_wifi_update_status(
+        wifiMgr.getSSID().c_str(),
+        wifiMgr.getIPAddress().c_str(),
+        wifiMgr.isAccessPoint()
+    );
+    
+    // Update saved networks list
+    std::vector<String> ssids = storage.getWifiSSIDs();
+    ui_wifi_update_saved_networks(ssids);
+    
+    ui_screens_show(UI_SCREEN_WIFI_MANAGER);
+}
+
+// ============================================================================
+// WiFi Screen Callbacks (called from LVGL touch handler)
+// ============================================================================
+
+static void onWifiBack() {
+    Serial.println("[App] WiFi back button pressed");
+    
+    // Return to settings screen
+    ui_settings_update_wifi(
+        wifiMgr.getSSID().c_str(),
+        wifiMgr.getIPAddress().c_str(),
+        wifiMgr.isAccessPoint()
+    );
+    ui_screens_show(UI_SCREEN_SETTINGS);
+}
+
+static void onWifiScan() {
+    Serial.println("[App] WiFi scan button pressed");
+    
+    ui_wifi_set_scanning(true);
+    wifiScanPending = true;
+    wifiMgr.startScan();
+}
+
+static void onWifiAddNetwork(const char* ssid, const char* password) {
+    Serial.printf("[App] Adding WiFi network: %s\n", ssid);
+    
+    if (storage.saveWifiNetwork(String(ssid), String(password))) {
+        Serial.println("[App] WiFi network saved successfully");
+        
+        // Refresh the saved networks list
+        std::vector<String> ssids = storage.getWifiSSIDs();
+        ui_wifi_update_saved_networks(ssids);
+    } else {
+        Serial.println("[App] Failed to save WiFi network");
+    }
+}
+
+static void onWifiRemoveNetwork(const char* ssid) {
+    Serial.printf("[App] Removing WiFi network: %s\n", ssid);
+    
+    if (storage.removeWifiNetwork(String(ssid))) {
+        Serial.println("[App] WiFi network removed successfully");
+        
+        // Refresh the saved networks list
+        std::vector<String> ssids = storage.getWifiSSIDs();
+        ui_wifi_update_saved_networks(ssids);
+    } else {
+        Serial.println("[App] Failed to remove WiFi network");
+    }
+}
+
+static void onWifiSelectNetwork(const char* ssid) {
+    Serial.printf("[App] WiFi network selected: %s\n", ssid);
+    // This could be used to show network details or trigger connection
 }
 
 // ============================================================================
@@ -739,10 +829,11 @@ void setup() {
     ui_device_select_set_callbacks(onDeviceSelected, onScanButtonPressed);
     ui_connecting_set_cancel_callback(onConnectingCancel);
     ui_reconnecting_set_cancel_callback(onReconnectingCancel);
-    ui_dashboard_set_menu_callback(onDashboardMenu);
     ui_dashboard_set_disconnect_callback(onDashboardDisconnect);
     ui_dashboard_set_settings_callback(onDashboardSettings);
     ui_settings_set_callbacks(onSettingsBack, onSettingsClearVesc);
+    ui_settings_set_wifi_callback(onSettingsWifi);
+    ui_wifi_set_callbacks(onWifiBack, onWifiScan, onWifiAddNetwork, onWifiRemoveNetwork, onWifiSelectNetwork);
     
     // ========================================================================
     // Check for saved VESC and prepare for app task

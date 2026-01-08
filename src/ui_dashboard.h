@@ -31,7 +31,7 @@
 // |  +------+  +------+  +------+  +------+          |
 // |                                                  |
 // +--------------------------------------------------+
-// | [Menu]              [Disconnect]       [Settings]| 50px
+// |                [Disconnect]          [Settings]  | 50px
 // +--------------------------------------------------+
 
 // ----------------------------------------------------------------------------
@@ -72,7 +72,6 @@ typedef struct {
     
     // Bottom button bar
     lv_obj_t* button_bar;
-    lv_obj_t* menu_btn;
     lv_obj_t* disconnect_btn;
     lv_obj_t* settings_btn;
     
@@ -108,7 +107,6 @@ lv_obj_t* ui_dashboard_get_screen(void);
 
 // Button callbacks (set by main app)
 typedef void (*ui_dashboard_btn_cb_t)(void);
-void ui_dashboard_set_menu_callback(ui_dashboard_btn_cb_t cb);
 void ui_dashboard_set_disconnect_callback(ui_dashboard_btn_cb_t cb);
 void ui_dashboard_set_settings_callback(ui_dashboard_btn_cb_t cb);
 

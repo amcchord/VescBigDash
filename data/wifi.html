@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WiFi Settings - VESC Dashboard</title>
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+    <!-- Header -->
+    <header class="header">
+        <div class="header-left">
+            <a href="/" class="back-link">&larr; Back to Dashboard</a>
+        </div>
+        <div class="header-center">
+            <h1 class="logo">WiFi Settings</h1>
+        </div>
+        <div class="header-right">
+            <div class="connection-status">
+                <span class="status-dot" id="statusDot"></span>
+                <span class="status-text" id="statusText">Loading...</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="wifi-content">
+        <!-- Current Status Section -->
+        <section class="wifi-status-section">
+            <div class="section-header">
+                <h2>Current Status</h2>
+                <button class="btn btn-primary" id="scanBtn">
+                    <span id="scanBtnText">Scan Networks</span>
+                    <span id="scanSpinner" class="spinner hidden"></span>
+                </button>
+            </div>
+            <div class="status-cards">
+                <div class="status-card">
+                    <div class="status-label">Mode</div>
+                    <div class="status-value" id="wifiMode">--</div>
+                </div>
+                <div class="status-card">
+                    <div class="status-label">Network</div>
+                    <div class="status-value" id="wifiSSID">--</div>
+                </div>
+                <div class="status-card">
+                    <div class="status-label">IP Address</div>
+                    <div class="status-value" id="wifiIP">--</div>
+                </div>
+                <div class="status-card">
+                    <div class="status-label">Signal</div>
+                    <div class="status-value" id="wifiRSSI">--</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Networks Grid -->
+        <div class="networks-grid">
+            <!-- Saved Networks -->
+            <section class="networks-section">
+                <div class="section-header">
+                    <h2>Saved Networks</h2>
+                    <span class="badge" id="savedCount">0</span>
+                </div>
+                <div class="network-list" id="savedNetworks">
+                    <div class="empty-state">No saved networks</div>
+                </div>
+            </section>
+
+            <!-- Available Networks -->
+            <section class="networks-section">
+                <div class="section-header">
+                    <h2>Available Networks</h2>
+                    <span class="badge" id="availableCount">0</span>
+                </div>
+                <div class="network-list" id="availableNetworks">
+                    <div class="empty-state">Click "Scan Networks" to find WiFi networks</div>
+                </div>
+            </section>
+        </div>
+
+        <!-- Add Network Button -->
+        <div class="add-network-section">
+            <button class="btn btn-secondary btn-large" id="addNetworkBtn">
+                + Add Network Manually
+            </button>
+        </div>
+    </main>
+
+    <!-- Add Network Modal -->
+    <div class="modal" id="addNetworkModal">
+        <div class="modal-content">
+            <h3 class="modal-title">Add WiFi Network</h3>
+            <form id="addNetworkForm">
+                <div class="form-group">
+                    <label for="ssidInput">Network Name (SSID)</label>
+                    <input type="text" id="ssidInput" class="form-input" placeholder="Enter network name" required>
+                </div>
+                <div class="form-group">
+                    <label for="passwordInput">Password</label>
+                    <input type="password" id="passwordInput" class="form-input" placeholder="Enter password (leave empty for open networks)">
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="btn btn-secondary" id="modalCancel">Cancel</button>
+                    <button type="submit" class="btn btn-primary">Save Network</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Toast Container -->
+    <div class="toast-container" id="toastContainer"></div>
+
+    <!-- Scripts -->
+    <script src="/js/wifi.js"></script>
+</body>
+</html>

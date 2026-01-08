@@ -14,11 +14,11 @@
 // |  [Status Bar: WiFi IP | BLE Status | Time]       | 30px
 // +--------------------------------------------------+
 // |                                                  |
-// |  +--------+   +---------+   +---------+          |
-// |  | VOLT   |   | CURRENT |   | POWER   |          | Top gauges
-// |  | 48.2V  |   | 32.5A   |   | 1566W   |          | 180px
-// |  | [ARC]  |   | [ARC]   |   | [ARC]   |          |
-// |  +--------+   +---------+   +---------+          |
+// |  +------------------+   +------------------+     |
+// |  | VOLTAGE          |   | CURRENT          |     | Top displays
+// |  |      48.2 V      |   |      32.5 A      |     | 180px
+// |  |                  |   |    Max 5m: 65.2A |     |
+// |  +------------------+   +------------------+     |
 // |                                                  |
 // |  +-------------------+  +-------------------+    |
 // |  | BATTERY   [====]  |  | THROTTLE  [=====]|    | Status bars
@@ -50,7 +50,7 @@ typedef struct {
     // Main gauge cards
     ui_metric_card_t voltage_card;
     ui_metric_card_t current_card;
-    ui_metric_card_t power_card;
+    lv_obj_t* current_max_label;  // Shows max current over last 5 minutes
     
     // Battery status section
     lv_obj_t* battery_container;

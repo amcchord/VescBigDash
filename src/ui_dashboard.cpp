@@ -5,6 +5,53 @@
 // Global dashboard instance
 ui_dashboard_t g_dashboard;
 
+// ============================================================================
+// Max Current Tracking (5-minute rolling window)
+// ============================================================================
+#define MAX_CURRENT_SAMPLES 60  // Sample every 5 seconds = 60 samples for 5 minutes
+#define MAX_CURRENT_SAMPLE_INTERVAL_MS 5000  // 5 seconds between samples
+
+static float g_current_samples[MAX_CURRENT_SAMPLES];
+static int g_current_sample_index = 0;
+static unsigned long g_last_sample_time = 0;
+static float g_max_current_5min = 0.0f;
+static bool g_samples_initialized = false;
+
+static void update_max_current_tracking(float absCurrent) {
+    unsigned long now = millis();
+    
+    // Initialize samples array on first call
+    if (!g_samples_initialized) {
+        for (int i = 0; i < MAX_CURRENT_SAMPLES; i++) {
+            g_current_samples[i] = 0.0f;
+        }
+        g_samples_initialized = true;
+        g_last_sample_time = now;
+    }
+    
+    // Store sample at regular intervals
+    if (now - g_last_sample_time >= MAX_CURRENT_SAMPLE_INTERVAL_MS) {
+        g_current_samples[g_current_sample_index] = absCurrent;
+        g_current_sample_index = (g_current_sample_index + 1) % MAX_CURRENT_SAMPLES;
+        g_last_sample_time = now;
+    }
+    
+    // Also update if current sample is higher than what we'd store
+    // This ensures we capture peak values even between sample intervals
+    int prevIndex = (g_current_sample_index == 0) ? (MAX_CURRENT_SAMPLES - 1) : (g_current_sample_index - 1);
+    if (absCurrent > g_current_samples[prevIndex]) {
+        g_current_samples[prevIndex] = absCurrent;
+    }
+    
+    // Calculate max from all samples
+    g_max_current_5min = 0.0f;
+    for (int i = 0; i < MAX_CURRENT_SAMPLES; i++) {
+        if (g_current_samples[i] > g_max_current_5min) {
+            g_max_current_5min = g_current_samples[i];
+        }
+    }
+}
+
 // Button callbacks
 static ui_dashboard_btn_cb_t g_menu_cb = NULL;
 static ui_dashboard_btn_cb_t g_disconnect_cb = NULL;
@@ -37,10 +84,10 @@ static void settings_btn_event_cb(lv_event_t* e) {
 // ============================================================================
 
 void ui_dashboard_create(void) {
-    // Create screen
+    // Create screen (no scrolling, no touch on screen itself)
     g_dashboard.screen = lv_obj_create(NULL);
     lv_obj_add_style(g_dashboard.screen, &style_screen, LV_STATE_DEFAULT);
-    lv_obj_clear_flag(g_dashboard.screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(g_dashboard.screen, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     
     // ========================================================================
     // Status Bar (Top - 30px)
@@ -81,7 +128,7 @@ void ui_dashboard_create(void) {
     lv_obj_clear_flag(content, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     
     // ========================================================================
-    // Top Gauges Row (Voltage, Current, Power)
+    // Top Display Row (Voltage, Current)
     // ========================================================================
     lv_obj_t* gauges_row = lv_obj_create(content);
     lv_obj_set_size(gauges_row, 780, 180);
@@ -94,20 +141,27 @@ void ui_dashboard_create(void) {
     lv_obj_set_flex_align(gauges_row, LV_FLEX_ALIGN_SPACE_EVENLY, 
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     
-    // Voltage gauge
+    // Voltage display (large text, no arc)
     g_dashboard.voltage_card = ui_create_metric_card(gauges_row, "VOLTAGE", "V",
-                                                      UI_COLOR_LV_GREEN, true, 
-                                                      240, 170);
+                                                      UI_COLOR_LV_GREEN, false, 
+                                                      380, 170);
+    // Re-center the voltage value label for better readability
+    lv_obj_align(g_dashboard.voltage_card.value, LV_ALIGN_CENTER, 0, 0);
     
-    // Current gauge
+    // Current display (large text, no arc)
     g_dashboard.current_card = ui_create_metric_card(gauges_row, "CURRENT", "A",
-                                                      UI_COLOR_LV_CYAN, true, 
-                                                      240, 170);
+                                                      UI_COLOR_LV_CYAN, false, 
+                                                      380, 170);
+    // Adjust current value position to make room for max label below
+    lv_obj_align(g_dashboard.current_card.value, LV_ALIGN_CENTER, 0, -10);
+    lv_obj_align(g_dashboard.current_card.unit, LV_ALIGN_CENTER, 0, 25);
     
-    // Power gauge
-    g_dashboard.power_card = ui_create_metric_card(gauges_row, "POWER", "W",
-                                                    UI_COLOR_LV_ORANGE, true, 
-                                                    240, 170);
+    // Add small max current label to current card
+    g_dashboard.current_max_label = lv_label_create(g_dashboard.current_card.card);
+    lv_label_set_text(g_dashboard.current_max_label, "Max 5m: --A");
+    lv_obj_set_style_text_font(g_dashboard.current_max_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(g_dashboard.current_max_label, UI_COLOR_LV_TEXT_SECONDARY, 0);
+    lv_obj_align(g_dashboard.current_max_label, LV_ALIGN_BOTTOM_MID, 0, -5);
     
     // ========================================================================
     // Middle Row (Battery and Throttle bars)
@@ -192,21 +246,25 @@ void ui_dashboard_create(void) {
     g_dashboard.erpm_card = ui_create_metric_card(metrics_row, "ERPM", "rpm",
                                                    UI_COLOR_LV_TEXT_PRIMARY, false, 
                                                    180, 100);
+    lv_obj_align(g_dashboard.erpm_card.unit, LV_ALIGN_BOTTOM_MID, 0, -1);
     
     // FET Temperature card (Fahrenheit)
     g_dashboard.fet_temp_card = ui_create_metric_card(metrics_row, "FET TEMP", "°F",
                                                        UI_COLOR_LV_YELLOW, false, 
                                                        180, 100);
+    lv_obj_align(g_dashboard.fet_temp_card.unit, LV_ALIGN_BOTTOM_MID, 0, -1);
     
     // Motor Temperature card (Fahrenheit)
     g_dashboard.motor_temp_card = ui_create_metric_card(metrics_row, "MTR TEMP", "°F",
                                                          UI_COLOR_LV_YELLOW, false, 
                                                          180, 100);
+    lv_obj_align(g_dashboard.motor_temp_card.unit, LV_ALIGN_BOTTOM_MID, 0, -1);
     
     // mAh consumed card
     g_dashboard.mah_card = ui_create_metric_card(metrics_row, "CONSUMED", "mAh",
                                                   UI_COLOR_LV_TEXT_SECONDARY, false, 
                                                   180, 100);
+    lv_obj_align(g_dashboard.mah_card.unit, LV_ALIGN_BOTTOM_MID, 0, -1);
     
     // ========================================================================
     // Bottom Button Bar
@@ -215,8 +273,7 @@ void ui_dashboard_create(void) {
     lv_obj_set_size(g_dashboard.button_bar, 800, 50);
     lv_obj_align(g_dashboard.button_bar, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_add_style(g_dashboard.button_bar, &style_header, LV_STATE_DEFAULT);
-    lv_obj_clear_flag(g_dashboard.button_bar, LV_OBJ_FLAG_SCROLLABLE);
-    // Keep LV_OBJ_FLAG_CLICKABLE so child buttons can receive events
+    lv_obj_clear_flag(g_dashboard.button_bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_flex_flow(g_dashboard.button_bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(g_dashboard.button_bar, LV_FLEX_ALIGN_SPACE_BETWEEN, 
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -284,58 +341,35 @@ void ui_dashboard_update(const VescTelemetry* telemetry) {
     char buf[32];
     
     // ========================================================================
-    // Update Voltage (scaled to battery cell count)
+    // Update Voltage
     // ========================================================================
     snprintf(buf, sizeof(buf), "%.1f", telemetry->voltage);
-    
-    // Calculate voltage gauge max based on cell count (4.2V per cell)
-    int voltageMax = 60;  // Default max
-    if (telemetry->cellCount > 0) {
-        voltageMax = (int)(telemetry->cellCount * CELL_VOLTAGE_FULL);
-    }
-    ui_update_metric_card(&g_dashboard.voltage_card, buf, 
-                          (int)telemetry->voltage, voltageMax);
+    lv_label_set_text(g_dashboard.voltage_card.value, buf);
     
     // Update voltage color based on cell voltage
     lv_color_t voltColor = ui_get_voltage_color(telemetry->voltage, telemetry->cellCount);
     lv_obj_set_style_text_color(g_dashboard.voltage_card.value, voltColor, 0);
-    if (g_dashboard.voltage_card.arc) {
-        lv_obj_set_style_arc_color(g_dashboard.voltage_card.arc, voltColor, LV_PART_INDICATOR);
-    }
     
     // ========================================================================
     // Update Current
     // ========================================================================
     snprintf(buf, sizeof(buf), "%.1f", telemetry->currentIn);
-    float absCurrent = (telemetry->currentIn < 0) ? -telemetry->currentIn : telemetry->currentIn;
-    ui_update_metric_card(&g_dashboard.current_card, buf, 
-                          (int)absCurrent, 100);  // Max 100A
+    lv_label_set_text(g_dashboard.current_card.value, buf);
     
     // Update current color
     lv_color_t currColor = ui_get_current_color(telemetry->currentIn, 100.0f);
     lv_obj_set_style_text_color(g_dashboard.current_card.value, currColor, 0);
-    if (g_dashboard.current_card.arc) {
-        lv_obj_set_style_arc_color(g_dashboard.current_card.arc, currColor, LV_PART_INDICATOR);
-    }
     
-    // ========================================================================
-    // Update Power
-    // ========================================================================
-    float power = telemetry->voltage * telemetry->currentIn;
-    float absPower = (power < 0) ? -power : power;
-    
-    if (absPower >= 1000) {
-        snprintf(buf, sizeof(buf), "%.1fk", absPower / 1000.0f);
-    } else {
-        snprintf(buf, sizeof(buf), "%.0f", absPower);
-    }
-    ui_update_metric_card(&g_dashboard.power_card, buf, 
-                          (int)(absPower / 50), 100);  // Scale: 5000W = 100
+    // Track and display max current over 5 minutes
+    float absCurrent = (telemetry->currentIn < 0) ? -telemetry->currentIn : telemetry->currentIn;
+    update_max_current_tracking(absCurrent);
+    snprintf(buf, sizeof(buf), "Max 5m: %.1fA", g_max_current_5min);
+    lv_label_set_text(g_dashboard.current_max_label, buf);
     
     // ========================================================================
     // Update Battery Bar
     // ========================================================================
-    lv_bar_set_value(g_dashboard.battery_bar, telemetry->batteryPercent, LV_ANIM_ON);
+    lv_bar_set_value(g_dashboard.battery_bar, telemetry->batteryPercent, LV_ANIM_OFF);
     
     // Update bar color based on percentage
     if (telemetry->batteryPercent < 20) {
@@ -367,7 +401,7 @@ void ui_dashboard_update(const VescTelemetry* telemetry) {
     if (throttlePercent < 0) throttlePercent = 0;
     if (throttlePercent > 100) throttlePercent = 100;
     
-    lv_bar_set_value(g_dashboard.throttle_bar, throttlePercent, LV_ANIM_ON);
+    lv_bar_set_value(g_dashboard.throttle_bar, throttlePercent, LV_ANIM_OFF);
     
     if (telemetry->ppmValid) {
         snprintf(buf, sizeof(buf), "PPM: %d%%", throttlePercent);
